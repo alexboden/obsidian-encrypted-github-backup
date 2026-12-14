@@ -1,9 +1,9 @@
 {
   "id": "encrypted-github-backup",
   "name": "Encrypted GitHub Backup",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "minAppVersion": "1.4.0",
-  "description": "Zero-trust client-side encrypted vault backups pushed to a self-hosted Git backup server.",
+  "description": "Encrypt your vault locally and push snapshots to a self-hosted Git backup server.",
   "author": "Alex Boden",
   "authorUrl": "https://github.com/alexboden",
   "isDesktopOnly": false

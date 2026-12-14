@@ -11,6 +11,7 @@ export class BackupSettingTab extends PluginSettingTab {
 
   override display(): void {
     const { containerEl } = this;
+    const configDir = this.app.vault.configDir;
     containerEl.empty();
 
     new Setting(containerEl)
@@ -46,7 +47,7 @@ export class BackupSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("API token")
       .setDesc(
-        "Bearer token matching API_TOKEN on the backup server. Stored in this plugin's data.json — avoid syncing .obsidian/plugins/ to untrusted services."
+        `Bearer token matching API_TOKEN on the backup server. Stored in this plugin's data.json — avoid syncing ${configDir}/plugins/ to untrusted services.`
       )
       .addText((text) => {
         text.inputEl.type = "password";
@@ -62,7 +63,7 @@ export class BackupSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("Vault passphrase")
       .setDesc(
-        "Used locally to encrypt all notes and filenames before upload. Stored in this plugin's data.json (always excluded from backups, but do not sync .obsidian/plugins/ to untrusted cloud storage). Keep a copy in a password manager."
+        `Used locally to encrypt all notes and filenames before upload. Stored in this plugin's data.json (always excluded from backups, but do not sync ${configDir}/plugins/ to untrusted cloud storage). Keep a copy in a password manager.`
       )
       .addText((text) => {
         text.inputEl.type = "password";
@@ -93,7 +94,7 @@ export class BackupSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("Include .obsidian config folder")
+      .setName(`Include ${configDir} config folder`)
       .setDesc(
         "Back up Obsidian settings and plugins. Warning: other plugins' data.json files (e.g. LiveSync credentials) will be included inside your encrypted backup. This plugin's own folder is always excluded."
       )
@@ -111,7 +112,7 @@ export class BackupSettingTab extends PluginSettingTab {
       .setDesc("One glob pattern per line (e.g. *.tmp, Private/).")
       .addTextArea((area) => {
         area.inputEl.rows = 6;
-        area.inputEl.style.width = "100%";
+        area.inputEl.addClass("oegb-ignore-patterns");
         area
           .setValue(this.plugin.backupSettings.ignorePatterns)
           .onChange(async (value) => {

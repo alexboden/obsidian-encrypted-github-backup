@@ -1,5 +1,5 @@
 import { Notice, Plugin } from "obsidian";
-import { zeroizeKeys, type VaultKeys } from "@oegb/core";
+import { defaultIgnorePatterns, zeroizeKeys, type VaultKeys } from "@oegb/core";
 import { executeBackup, fetchHealth, type HealthResponse } from "./backup.js";
 import { BackupSettingTab } from "./settings.js";
 import { DEFAULT_SETTINGS, type PluginSettings } from "./settings-model.js";
@@ -8,7 +8,7 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
   backupSettings: PluginSettings = { ...DEFAULT_SETTINGS };
   private cachedKeys: VaultKeys | null = null;
   private backingUp = false;
-  private intervalId: number | null = null;
+  private lastScheduledAt = Date.now();
   private statusBarEl: HTMLElement | null = null;
 
   override async onload(): Promise<void> {
@@ -31,16 +31,29 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
 
     this.addSettingTab(new BackupSettingTab(this.app, this));
     this.resetSchedule();
+
+    this.registerInterval(
+      window.setInterval(() => {
+        const mins = Math.min(Math.max(0, Math.floor(this.backupSettings.intervalMinutes)), 10080);
+        if (mins > 0 && !this.backingUp && Date.now() - this.lastScheduledAt >= mins * 60 * 1000) {
+          this.lastScheduledAt = Date.now();
+          void this.runBackup(false);
+        }
+      }, 60 * 1000)
+    );
   }
 
   override onunload(): void {
-    this.clearSchedule();
     this.clearCachedKeys();
   }
 
   async loadSettings(): Promise<void> {
     const saved = (await this.loadData()) as Partial<PluginSettings> | null;
-    this.backupSettings = { ...DEFAULT_SETTINGS, ...(saved ?? {}) };
+    this.backupSettings = {
+      ...DEFAULT_SETTINGS,
+      ignorePatterns: defaultIgnorePatterns(this.app.vault.configDir).join("\n"),
+      ...(saved ?? {})
+    };
   }
 
   async saveSettings(): Promise<void> {
@@ -54,24 +67,8 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
     }
   }
 
-  private clearSchedule(): void {
-    if (this.intervalId !== null) {
-      window.clearInterval(this.intervalId);
-      this.intervalId = null;
-    }
-  }
-
   resetSchedule(): void {
-    this.clearSchedule();
-    const mins = Math.min(Math.max(0, Math.floor(this.backupSettings.intervalMinutes)), 10080);
-    if (mins > 0) {
-      this.intervalId = window.setInterval(
-        () => {
-          void this.runBackup(false);
-        },
-        mins * 60 * 1000
-      );
-    }
+    this.lastScheduledAt = Date.now();
   }
 
   private setStatus(text: string): void {

@@ -1,5 +1,3 @@
-import { DEFAULT_IGNORE_PATTERNS } from "@oegb/core";
-
 export interface PluginSettings {
   serverUrl: string;
   apiToken: string;
@@ -19,5 +17,5 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   includeObsidianConfig: false,
   allowInsecureHttp: false,
   pinnedFormatSha256: "",
-  ignorePatterns: DEFAULT_IGNORE_PATTERNS.join("\n")
+  ignorePatterns: [".trash/**", ".git/**", ".DS_Store", "Thumbs.db"].join("\n")
 };

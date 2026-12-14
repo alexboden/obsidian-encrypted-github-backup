@@ -59,12 +59,13 @@ For remote/mobile access, put the container behind a TLS reverse proxy (such as 
 4. Enable **Encrypted GitHub Backup** under **Settings → Community plugins**.
 
 #### Option B: Manual install from GitHub Releases
-Download `manifest.json` and `main.js` from the [latest GitHub Release](https://github.com/alexboden/obsidian-encrypted-github-backup/releases/latest) into:
+Download `manifest.json`, `main.js`, and `styles.css` from the [latest GitHub Release](https://github.com/alexboden/obsidian-encrypted-github-backup/releases/latest) into:
 
 ```text
 <your-vault>/.obsidian/plugins/encrypted-github-backup/
 ├── manifest.json
-└── main.js
+├── main.js
+└── styles.css
 ```
 
 Then open **Settings → Encrypted GitHub Backup** and enter:

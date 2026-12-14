@@ -93,5 +93,6 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" \
             manifest.json \
             packages/plugin/main.js \
+            styles.css \
             --title "${GITHUB_REF_NAME}" \
             --generate-notes
