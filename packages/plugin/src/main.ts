@@ -1,0 +1,153 @@
+import { Notice, Plugin } from "obsidian";
+import { zeroizeKeys, type VaultKeys } from "@oegb/core";
+import { executeBackup, fetchHealth, type HealthResponse } from "./backup.js";
+import { BackupSettingTab } from "./settings.js";
+import { DEFAULT_SETTINGS, type PluginSettings } from "./settings-model.js";
+
+export default class EncryptedGitHubBackupPlugin extends Plugin {
+  backupSettings: PluginSettings = { ...DEFAULT_SETTINGS };
+  private cachedKeys: VaultKeys | null = null;
+  private backingUp = false;
+  private intervalId: number | null = null;
+  private statusBarEl: HTMLElement | null = null;
+
+  override async onload(): Promise<void> {
+    await this.loadSettings();
+
+    this.statusBarEl = this.addStatusBarItem();
+    this.setStatus("Backup: idle");
+
+    this.addRibbonIcon("upload-cloud", "Back up vault (encrypted)", () => {
+      void this.runBackup(true);
+    });
+
+    this.addCommand({
+      id: "backup-vault-now",
+      name: "Back up vault now",
+      callback: () => {
+        void this.runBackup(true);
+      }
+    });
+
+    this.addSettingTab(new BackupSettingTab(this.app, this));
+    this.resetSchedule();
+  }
+
+  override onunload(): void {
+    this.clearSchedule();
+    this.clearCachedKeys();
+  }
+
+  async loadSettings(): Promise<void> {
+    const saved = (await this.loadData()) as Partial<PluginSettings> | null;
+    this.backupSettings = { ...DEFAULT_SETTINGS, ...(saved ?? {}) };
+  }
+
+  async saveSettings(): Promise<void> {
+    await this.saveData(this.backupSettings);
+  }
+
+  clearCachedKeys(): void {
+    if (this.cachedKeys) {
+      zeroizeKeys(this.cachedKeys);
+      this.cachedKeys = null;
+    }
+  }
+
+  private clearSchedule(): void {
+    if (this.intervalId !== null) {
+      window.clearInterval(this.intervalId);
+      this.intervalId = null;
+    }
+  }
+
+  resetSchedule(): void {
+    this.clearSchedule();
+    const mins = Math.min(Math.max(0, Math.floor(this.backupSettings.intervalMinutes)), 10080);
+    if (mins > 0) {
+      this.intervalId = window.setInterval(
+        () => {
+          void this.runBackup(false);
+        },
+        mins * 60 * 1000
+      );
+    }
+  }
+
+  private setStatus(text: string): void {
+    if (this.statusBarEl) {
+      this.statusBarEl.setText(text);
+    }
+  }
+
+  async checkServerHealth(): Promise<HealthResponse> {
+    return fetchHealth(this.backupSettings);
+  }
+
+  async runBackup(interactive: boolean): Promise<void> {
+    if (this.backingUp) {
+      if (interactive) new Notice("Backup already in progress.");
+      return;
+    }
+
+    if (
+      !this.backupSettings.serverUrl ||
+      !this.backupSettings.apiToken ||
+      !this.backupSettings.passphrase
+    ) {
+      if (interactive) {
+        new Notice("Configure server URL, API token, and passphrase in Encrypted GitHub Backup settings.");
+      }
+      return;
+    }
+
+    this.backingUp = true;
+    const settingsSnapshot = { ...this.backupSettings };
+    try {
+      const result = await executeBackup({
+        vault: this.app.vault,
+        pluginId: this.manifest.id,
+        pluginDir: this.manifest.dir,
+        settings: settingsSnapshot,
+        cachedKeys: this.cachedKeys,
+        onKeysResolved: (keys) => {
+          if (
+            this.backupSettings.passphrase === settingsSnapshot.passphrase &&
+            this.backupSettings.serverUrl === settingsSnapshot.serverUrl
+          ) {
+            this.clearCachedKeys();
+            this.cachedKeys = keys;
+          } else {
+            zeroizeKeys(keys);
+          }
+        },
+        onFormatPinned: async (sha256) => {
+          if (this.backupSettings.serverUrl === settingsSnapshot.serverUrl) {
+            this.backupSettings.pinnedFormatSha256 = sha256;
+            await this.saveSettings();
+          }
+        },
+        onProgress: (msg) => this.setStatus(`Backup: ${msg}`)
+      });
+
+      const now = new Date().toTimeString().slice(0, 5);
+      if (result.status === "up_to_date") {
+        this.setStatus(`Backup: up to date (${now})`);
+        if (interactive) new Notice(`Vault already up to date (${result.totalFiles} files).`);
+      } else {
+        this.setStatus(`Backup: ok (${now})`);
+        if (interactive) {
+          new Notice(
+            `Vault backed up (+${result.addedBlobs ?? 0} / -${result.removedBlobs ?? 0} blobs, ${result.totalFiles} files).`
+          );
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.setStatus("Backup: failed");
+      new Notice(`Encrypted backup failed: ${msg}`, 8000);
+    } finally {
+      this.backingUp = false;
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "obsidian-encrypted-github-backup",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "setup": "npm run build -w @oegb/core --silent && npm run build -w @oegb/cli --silent && node packages/cli/dist/index.js setup",
+    "build": "npm run build -w @oegb/core && npm run build -w @oegb/server && npm run build -w @oegb/web && npm run build -w @oegb/plugin && npm run build -w @oegb/cli",
+    "test": "vitest run",
+    "typecheck": "npm run typecheck -w @oegb/core && npm run typecheck -w @oegb/server && npm run typecheck -w @oegb/web && npm run typecheck -w @oegb/plugin && npm run typecheck -w @oegb/cli"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}

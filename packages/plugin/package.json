@@ -1,0 +1,17 @@
+{
+  "name": "@oegb/plugin",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "node esbuild.config.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@oegb/core": "*"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.2",
+    "obsidian": "^1.8.7"
+  }
+}

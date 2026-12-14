@@ -1,0 +1,17 @@
+{
+  "name": "@oegb/web",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@oegb/core": "*"
+  },
+  "devDependencies": {
+    "vite": "^6.3.4"
+  }
+}

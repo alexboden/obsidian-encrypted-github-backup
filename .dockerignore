@@ -1,0 +1,10 @@
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+data
+.git
+**/.env
+**/.env.*
+**/secrets
+packages/plugin/main.js
+**/coverage
