@@ -1,5 +1,6 @@
 services:
   vault-backup:
+    image: ghcr.io/alexboden/obsidian-encrypted-github-backup:latest
     build: .
     restart: unless-stopped
     read_only: true

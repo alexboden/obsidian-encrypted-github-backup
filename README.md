@@ -1,60 +1,65 @@
-# obsidian-encrypted-github-backup
+# Encrypted GitHub Backup
 
-Zero-trust encrypted backups for an Obsidian vault pushed to a Git repository (such as a public or private GitHub repo), paired with a minimal, 100% client-side web decryptor and a CLI recovery tool.
+Zero-trust, client-side encrypted backups for an Obsidian vault pushed to a Git repository (public or private on GitHub), paired with a self-hosted Docker Git/UI server, a minimal browser-only `.zip` decryptor, and a terminal recovery CLI.
 
-## How It Works
+## Architecture
 
-1. **Obsidian Plugin (`packages/plugin`)** — Scans your vault locally, derives keys from your passphrase (Argon2id + HKDF), encrypts changed files and the path manifest client-side (AES-256-GCM), and uploads only ciphertext blobs to your Docker server.
-2. **Docker Server (`packages/server`)** — Receives encrypted blobs and `manifest.enc`, updates a local Git mirror, prunes removed blobs, commits with a generic timestamp message, and pushes to GitHub. It never sees plaintext notes, filenames, or your passphrase. It also serves the static web decryptor at `/`.
-3. **Web Decryptor (`packages/web`)** — Pure front-end utility (hosted by the Docker container or any static host / GitHub Pages). Point it at this server, a GitHub repo URL, or a local `.zip`/folder, enter your passphrase, and it decrypts, verifies integrity, and downloads your full vault as a `.zip` (no untrusted note HTML is ever rendered in the browser).
-4. **CLI (`packages/cli`)** — Terminal tool for verifying backup integrity or restoring a cloned repository directly to disk or `.zip`.
+1. **Obsidian Plugin (`packages/plugin`)** — Works on desktop and mobile (`isDesktopOnly: false`). Scans your vault locally, derives keys from your passphrase (`Argon2id` + `HKDF-SHA256`), encrypts changed files and the path manifest client-side (`AES-256-GCM`), and uploads only ciphertext blobs to your self-hosted Docker server.
+2. **Docker Server (`packages/server`)** — Receives encrypted blobs and `manifest.enc`, updates a local Git mirror, prunes removed blobs, commits with a generic timestamp message, and pushes to GitHub over SSH (pinned host keys) or HTTPS. It never sees plaintext notes, filenames, or your passphrase. It also serves the minimal web decryptor at `/`.
+3. **Web Decryptor (`packages/web`)** — Pure front-end utility (~20 kB gzipped) hosted by the Docker server or any static host. Decrypts, verifies integrity (AES-GCM + SHA-256), and downloads your vault as a `.zip` directly in your browser — never rendering untrusted note HTML.
+4. **CLI (`packages/cli`)** — Guided `setup` command plus `verify`, `restore`, and `restore-zip` commands for terminal disaster recovery.
 
-## Encryption & Repository Layout
+---
 
-- **KDF:** Argon2id (64 MiB, 3 iterations, per-repo 32-byte salt) wraps a random 256-bit root key stored in `format.json`.
-- **Subkeys (HKDF-SHA256):**
-  - `indexKey` computes deterministic `HMAC-SHA256(indexKey, path || 0x00 || plaintextSha256)` blob IDs so unchanged files are deduplicated across devices without leaking filenames or hashes.
-  - `manifestKey` encrypts the gzipped file index (`manifest.enc`) with AES-256-GCM.
-  - Per-blob keys encrypt each file (chunked at 20 MiB to stay under GitHub limits) with AES-256-GCM and AAD bound to `blobId`.
-- **What GitHub sees:** Only `format.json`, `manifest.enc`, `blobs/<xx>/<id>.enc`, and `backup: <ISO-8601>` commits.
+## Setup Guide
 
-## Quick Start
+### Step 1 — Create an empty backup repository on GitHub
 
-### 1. Build Everything & Run Tests
+Create a new empty repository on GitHub (private or public, e.g. `your-user/vault-backup`). Everything stored in it is encrypted (`format.json`, `manifest.enc`, and opaque `blobs/<xx>/<hex>.enc`).
+
+### Step 2 — Run the guided server setup
 
 ```bash
+git clone https://github.com/alexboden/obsidian-encrypted-github-backup.git
+cd obsidian-encrypted-github-backup
 npm install
-npm run build
-npm test
-```
-
-### 2. Interactive Setup (SSH Deploy Key + Random Secrets)
-
-Run the guided setup command:
-
-```bash
 npm run setup
 ```
 
-This will:
-- Ask for your GitHub repository (`owner/repo` or URL) and branch.
+`npm run setup` will:
+- Ask for your backup GitHub repository (`owner/repo` or URL) and branch (`main`).
 - Generate an Ed25519 SSH deploy keypair in `secrets/deploy_key` (`0600`) and `secrets/deploy_key.pub`.
-- Pick a strong random **Vault Passphrase** (150 bits of entropy, or lets you enter your own) and a random **`API_TOKEN`**.
-- Write `.env` (`0600`) configured for SSH deploy key auth (your Vault Passphrase is **never** written to `.env` or sent to the server).
-- Step through copying the **SSH public key** (for GitHub → Settings → Deploy keys, with **Allow write access** checked), your **Vault Passphrase** (for your password manager & Obsidian), and your **API Token** directly to your clipboard.
+- Write GitHub's official pinned SSH host keys to `secrets/known_hosts`.
+- Generate a strong random **Vault Passphrase** (~148 bits of entropy, or lets you enter your own hidden passphrase) and a random 256-bit **`API_TOKEN`**.
+- Write `.env` (`0600`) configured for SSH deploy key auth — your **Vault Passphrase is never written to `.env` or sent to the server**.
 
-Then start the Docker server:
+Add the printed SSH public key to your backup repository under **GitHub → Settings → Deploy keys → Add deploy key** and check **Allow write access**. Save your Vault Passphrase in a password manager.
+
+### Step 3 — Start the Docker server
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 ```
 
-- Backup API: `http://127.0.0.1:8080/api/v1/*` (health check at `/api/v1/health`)
-- Minimal Web Decryptor UI: `http://127.0.0.1:8080/`
+Verify it is healthy:
 
-### 3. Install the Obsidian Plugin
+```bash
+curl -sS http://127.0.0.1:8080/api/v1/health
+# {"ok":true,"initialized":false}
+```
 
-Copy `packages/plugin/manifest.json` and the built `packages/plugin/main.js` into your vault:
+For remote/mobile access, put the container behind a TLS reverse proxy (such as Caddy over Tailscale) so Obsidian connects over `https://`.
+
+### Step 4 — Install & configure the Obsidian plugin (Desktop & Mobile)
+
+#### Option A: Install via BRAT (recommended for desktop + mobile auto-updates)
+1. Install **BRAT** (*Beta Reviewers Auto-update Tester*) from Obsidian's Community Plugins store.
+2. Open **Settings → BRAT → Add Beta plugin**.
+3. Enter `alexboden/obsidian-encrypted-github-backup` and click **Add Plugin**.
+4. Enable **Encrypted GitHub Backup** under **Settings → Community plugins**.
+
+#### Option B: Manual install from GitHub Releases
+Download `manifest.json` and `main.js` from the [latest GitHub Release](https://github.com/alexboden/obsidian-encrypted-github-backup/releases/latest) into:
 
 ```text
 <your-vault>/.obsidian/plugins/encrypted-github-backup/
@@ -62,15 +67,58 @@ Copy `packages/plugin/manifest.json` and the built `packages/plugin/main.js` int
 └── main.js
 ```
 
-Enable **Encrypted GitHub Backup** in Obsidian Community Plugins, then configure your server URL, API token, and a strong vault passphrase. (Store your passphrase in a password manager — it cannot be recovered.)
+Then open **Settings → Encrypted GitHub Backup** and enter:
+- **Backup server URL:** `https://your-backup-host` (or `http://127.0.0.1:8080` locally)
+- **API token:** `API_TOKEN` from `.env`
+- **Vault passphrase:** your Vault Passphrase from Step 2
 
-### 4. Restore
+Click **Test connection**, then **Back up now** (or click the upload-cloud ribbon icon).
 
-- **In the browser:** Open the web UI (`/` on your Docker server, or deploy `packages/web/dist` to GitHub Pages), pick **This Server**, **GitHub Repo**, or **Local ZIP / Folder**, enter your passphrase, and click **Decrypt & Download Vault (.zip)**.
-- **In the terminal:**
+---
+
+## Restoring a Backup
+
+### In the browser
+Open `/` on your Docker server (or open a static deployment of `packages/web/dist`):
+- **This Server:** Enter your Server API token and Vault passphrase → **Decrypt & Download Vault (.zip)** (works with private GitHub repos with no GitHub PAT).
+- **GitHub Repo:** Enter `owner/repo` (plus an optional read-only GitHub PAT for private repos) and your Vault passphrase.
+- **Local ZIP / Folder:** Select a GitHub "Download ZIP" or cloned folder for 100% offline browser recovery.
+
+### In the terminal
+```bash
+git clone git@github.com:your-user/vault-backup.git /tmp/vault-backup
+npm run build -w @oegb/core && npm run build -w @oegb/cli
+node packages/cli/dist/index.js verify --repo /tmp/vault-backup
+node packages/cli/dist/index.js restore --repo /tmp/vault-backup --out ./restored-vault
+```
+
+---
+
+## Encryption & Security Design
+
+- **Key Derivation:** `Argon2id` (64 MiB memory, 3 iterations, 32-byte per-repo salt) wraps a random 256-bit `vaultRootKey` stored in `format.json`.
+- **Subkeys (`HKDF-SHA256`):**
+  - `indexKey`: derives deterministic `HMAC-SHA256(indexKey, path || 0x00 || plaintextSha256)` blob IDs for stateless cross-device deduplication without leaking filenames or content hashes.
+  - `manifestKey`: encrypts the gzipped file manifest (`manifest.enc`) using `AES-256-GCM`.
+  - Per-blob keys: encrypt each file (chunked at 20 MiB to stay under GitHub file limits) with `AES-256-GCM` and AAD bound to `blobId`.
+- **Format Pinning:** After the first backup, the plugin pins the SHA-256 fingerprint of `format.json` locally and refuses silent server resets or format substitution.
+
+## Network Usage & Privacy Disclosure
+
+- This plugin connects **only** to the self-hosted backup server URL you configure in settings. It includes no telemetry, analytics, or default third-party endpoints.
+- All note contents, attachments, filenames, and folder paths are encrypted locally inside Obsidian before transmission.
+- Your configured `apiToken` and `passphrase` are saved locally in the plugin's `data.json` so scheduled backups can run unattended. This plugin always excludes its own directory from backups, but you should avoid syncing `.obsidian/plugins/` to untrusted cloud services.
+- Plaintext `http://` is blocked for non-loopback hosts unless explicitly enabled in settings.
+
+## Development
 
 ```bash
-git clone https://github.com/your-user/your-vault-backup.git /tmp/vault-backup
-VAULT_PASSPHRASE="your-passphrase" node packages/cli/dist/index.js verify --repo /tmp/vault-backup
-VAULT_PASSPHRASE="your-passphrase" node packages/cli/dist/index.js restore --repo /tmp/vault-backup --out ./restored-vault
+npm install
+npm run build
+npm run typecheck
+npm test
 ```
+
+## License
+
+[MIT](LICENSE)
