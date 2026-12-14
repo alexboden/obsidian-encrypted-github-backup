@@ -1,14 +1,18 @@
 :root {
   color-scheme: light dark;
   --bg: #ffffff;
-  --bg-muted: #f6f6f7;
+  --bg-muted: #f4f4f5;
+  --bg-hover: #ececef;
   --border: #e4e4e7;
+  --border-strong: #d4d4d8;
   --text: #18181b;
   --text-muted: #71717a;
   --accent: #18181b;
+  --accent-hover: #27272a;
   --accent-text: #ffffff;
   --danger: #b91c1c;
   --ok: #15803d;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
@@ -16,14 +20,18 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #111113;
-    --bg-muted: #18181b;
+    --bg-muted: #1b1b1f;
+    --bg-hover: #242429;
     --border: #27272a;
+    --border-strong: #3f3f46;
     --text: #f4f4f5;
     --text-muted: #a1a1aa;
     --accent: #f4f4f5;
+    --accent-hover: #e4e4e7;
     --accent-text: #111113;
     --danger: #f87171;
     --ok: #4ade80;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   }
 }
 
@@ -42,6 +50,7 @@ body,
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
 }
 
 .wrap {
@@ -61,7 +70,7 @@ h1 {
   margin: 0 0 4px;
   font-size: 18px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
 }
 
 .subtitle {
@@ -70,28 +79,98 @@ h1 {
   font-size: 13px;
 }
 
+/* Segmented control for source tabs */
 .tabs {
-  display: flex;
-  gap: 4px;
-  margin-bottom: 16px;
-  border-bottom: 1px solid var(--border);
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 2px;
+  padding: 3px;
+  margin-bottom: 18px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+  border-radius: 9px;
 }
 
-.tab {
-  background: none;
-  border: none;
-  border-bottom: 2px solid transparent;
-  padding: 8px 12px;
-  cursor: pointer;
-  color: var(--text-muted);
+button {
   font: inherit;
+  cursor: pointer;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  padding: 0 12px;
+  height: 36px;
   font-size: 13px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease, transform 0.08s ease;
 }
 
-.tab.active {
-  color: var(--text);
-  border-bottom-color: var(--text);
+button:hover:not(:disabled) {
+  background: var(--bg-muted);
+  border-color: var(--border-strong);
+}
+
+button:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+button.tab {
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  height: 30px;
+  padding: 0 10px;
+  color: var(--text-muted);
+  font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
+}
+
+button.tab:hover:not(:disabled):not(.active) {
+  background: transparent;
+  border: none;
+  color: var(--text);
+}
+
+button.tab:active:not(:disabled) {
+  transform: none;
+}
+
+button.tab.active {
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+
+button.primary {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+  width: 100%;
+  height: 40px;
+  margin-top: 4px;
+  font-size: 13.5px;
+  font-weight: 500;
+  box-shadow: var(--shadow-sm);
+}
+
+button.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 .field {
@@ -101,30 +180,39 @@ h1 {
 .field label {
   display: block;
   font-size: 12px;
+  font-weight: 500;
   color: var(--text-muted);
-  margin-bottom: 4px;
+  margin-bottom: 5px;
 }
 
 input[type="text"],
 input[type="password"],
 select {
   width: 100%;
-  padding: 8px 10px;
+  height: 36px;
+  padding: 0 10px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--bg);
   color: var(--text);
   font: inherit;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+input:hover:not(:disabled),
+select:hover:not(:disabled) {
+  border-color: var(--border-strong);
 }
 
 input:focus,
 select:focus {
   outline: none;
-  border-color: var(--text);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 details.advanced {
-  margin: 12px 0;
+  margin: 12px 0 14px;
   font-size: 13px;
 }
 
@@ -133,6 +221,11 @@ details.advanced summary {
   color: var(--text-muted);
   user-select: none;
   margin-bottom: 8px;
+  font-size: 12.5px;
+}
+
+details.advanced summary:hover {
+  color: var(--text);
 }
 
 .row {
@@ -146,38 +239,8 @@ details.advanced summary {
   flex: 1;
 }
 
-button {
-  font: inherit;
-  cursor: pointer;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-  padding: 7px 12px;
-  font-size: 13px;
-}
-
-button:hover:not(:disabled) {
-  background: var(--bg-muted);
-}
-
-button.primary {
-  background: var(--accent);
-  color: var(--accent-text);
-  border-color: var(--accent);
-  font-weight: 500;
-  width: 100%;
-  padding: 9px 14px;
-}
-
-button.primary:hover:not(:disabled) {
-  opacity: 0.9;
-  background: var(--accent);
-}
-
-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.row > button {
+  flex-shrink: 0;
 }
 
 .status {
@@ -199,23 +262,31 @@ button:disabled {
 }
 
 .file-buttons {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
 
 .file-buttons label {
-  flex: 1;
-  text-align: center;
-  padding: 8px 10px;
-  border: 1px dashed var(--border);
-  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  margin: 0;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-muted);
   cursor: pointer;
   font-size: 13px;
+  font-weight: 500;
   color: var(--text);
+  transition: background-color 0.14s ease, border-color 0.14s ease;
 }
 
 .file-buttons label:hover {
-  background: var(--bg-muted);
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
 }
 
 .file-buttons input[type="file"] {
