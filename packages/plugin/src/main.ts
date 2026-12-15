@@ -49,8 +49,11 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
 
   async loadSettings(): Promise<void> {
     const saved = (await this.loadData()) as Partial<PluginSettings> | null;
+    const inferredMode =
+      saved && saved.backendMode === undefined && saved.serverUrl ? "server" : DEFAULT_SETTINGS.backendMode;
     this.backupSettings = {
       ...DEFAULT_SETTINGS,
+      backendMode: inferredMode,
       ignorePatterns: defaultIgnorePatterns(this.app.vault.configDir).join("\n"),
       ...(saved ?? {})
     };
@@ -87,19 +90,35 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
       return;
     }
 
-    if (
-      !this.backupSettings.serverUrl ||
-      !this.backupSettings.apiToken ||
-      !this.backupSettings.passphrase
-    ) {
+    const isGithubMode = this.backupSettings.backendMode === "github";
+    const missingRequired = isGithubMode
+      ? !this.backupSettings.githubRepo ||
+        !this.backupSettings.githubToken ||
+        !this.backupSettings.passphrase
+      : !this.backupSettings.serverUrl ||
+        !this.backupSettings.apiToken ||
+        !this.backupSettings.passphrase;
+
+    if (missingRequired) {
       if (interactive) {
-        new Notice("Configure server URL, API token, and passphrase in Encrypted GitHub Backup settings.");
+        new Notice(
+          isGithubMode
+            ? "Configure GitHub repository, personal access token, and passphrase in Encrypted GitHub Backup settings."
+            : "Configure server URL, API token, and passphrase in Encrypted GitHub Backup settings."
+        );
       }
       return;
     }
 
     this.backingUp = true;
     const settingsSnapshot = { ...this.backupSettings };
+    const sameTarget = (): boolean =>
+      this.backupSettings.backendMode === settingsSnapshot.backendMode &&
+      (settingsSnapshot.backendMode === "github"
+        ? this.backupSettings.githubRepo === settingsSnapshot.githubRepo &&
+          this.backupSettings.githubBranch === settingsSnapshot.githubBranch
+        : this.backupSettings.serverUrl === settingsSnapshot.serverUrl);
+
     try {
       const result = await executeBackup({
         vault: this.app.vault,
@@ -108,10 +127,7 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
         settings: settingsSnapshot,
         cachedKeys: this.cachedKeys,
         onKeysResolved: (keys) => {
-          if (
-            this.backupSettings.passphrase === settingsSnapshot.passphrase &&
-            this.backupSettings.serverUrl === settingsSnapshot.serverUrl
-          ) {
+          if (this.backupSettings.passphrase === settingsSnapshot.passphrase && sameTarget()) {
             this.clearCachedKeys();
             this.cachedKeys = keys;
           } else {
@@ -119,7 +135,7 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
           }
         },
         onFormatPinned: async (sha256) => {
-          if (this.backupSettings.serverUrl === settingsSnapshot.serverUrl) {
+          if (sameTarget()) {
             this.backupSettings.pinnedFormatSha256 = sha256;
             await this.saveSettings();
           }

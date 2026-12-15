@@ -1,0 +1,894 @@
+import {
+  base64ToBytes,
+  blobRepoPath,
+  bytesToBase64,
+  computeSnapshotTag,
+  createNewVault,
+  decryptManifest,
+  encryptFileBlobs,
+  encryptManifest,
+  isValidBlobId,
+  parseVaultFormat,
+  planFileEntry,
+  sha256Hex,
+  unlockVault,
+  type ManifestFileEntry,
+  type VaultFormat,
+  type VaultKeys,
+  type VaultManifest
+} from "@oegb/core";
+import type { PluginSettings } from "./settings-model.js";
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+export interface HttpRequestParams {
+  url: string;
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  headers?: Record<string, string>;
+  body?: string | ArrayBuffer;
+}
+
+export interface HttpResponse {
+  status: number;
+  headers: Record<string, string>;
+  text: string;
+  json: unknown;
+}
+
+export type HttpRequester = (params: HttpRequestParams) => Promise<HttpResponse>;
+
+export interface ScannedVaultFile {
+  path: string;
+  mtime: number;
+  readBytes(): Promise<Uint8Array>;
+}
+
+export interface GithubBackupResult {
+  status: "up_to_date" | "committed";
+  commitSha?: string | null;
+  addedBlobs?: number;
+  removedBlobs?: number;
+  totalFiles: number;
+}
+
+export interface GithubHealthResult {
+  ok: boolean;
+  initialized: boolean;
+  lastCommitSha?: string | null;
+  blobCount?: number;
+}
+
+interface TreeEntry {
+  path: string;
+  mode: string;
+  type: "blob" | "tree" | "commit";
+  sha: string;
+}
+
+interface RemoteRepoState {
+  emptyRepo: boolean;
+  headSha: string | null;
+  formatBlobSha: string | null;
+  manifestBlobSha: string | null;
+  existingBlobs: Map<string, string>;
+  otherEntries: TreeEntry[];
+}
+
+const OWNER_REPO_SEG_RE = /^[A-Za-z0-9_.-]{1,100}$/;
+const BLOB_PATH_RE = /^blobs\/([0-9a-f]{2})\/([0-9a-f]{64}(?:\.p[0-9]{1,6})?)\.enc$/;
+
+export function parseGithubRepo(raw: string): { owner: string; repo: string } {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) {
+    throw new Error("GitHub repository is not configured (expected owner/repo)");
+  }
+
+  let candidate = trimmed;
+  if (/^https?:\/\//i.test(candidate)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(candidate);
+    } catch {
+      throw new Error("Invalid GitHub repository URL");
+    }
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.hostname.toLowerCase() !== "github.com" ||
+      parsed.search ||
+      parsed.hash ||
+      parsed.username ||
+      parsed.password
+    ) {
+      throw new Error("GitHub repository must be owner/repo or https://github.com/owner/repo");
+    }
+    candidate = parsed.pathname.replace(/^\/+|\/+$/g, "");
+  }
+
+  if (candidate.endsWith(".git")) {
+    candidate = candidate.slice(0, -4);
+  }
+
+  const parts = candidate.split("/");
+  if (parts.length !== 2) {
+    throw new Error("GitHub repository must be in owner/repo format");
+  }
+  const [owner, repo] = parts as [string, string];
+  if (
+    !OWNER_REPO_SEG_RE.test(owner) ||
+    !OWNER_REPO_SEG_RE.test(repo) ||
+    owner === "." ||
+    owner === ".." ||
+    repo === "." ||
+    repo === ".."
+  ) {
+    throw new Error("Invalid GitHub owner or repository name");
+  }
+  return { owner, repo };
+}
+
+export function validateGithubBranch(raw: string): string {
+  const branch = raw.trim();
+  if (!branch) {
+    throw new Error("GitHub branch name cannot be empty");
+  }
+  if (
+    branch.length > 200 ||
+    branch.startsWith("/") ||
+    branch.endsWith("/") ||
+    branch.endsWith(".") ||
+    branch.includes("..") ||
+    branch.includes("@{") ||
+    /[\x00-\x20\x7f~^:?*[\\]/.test(branch)
+  ) {
+    throw new Error(`Invalid GitHub branch name: ${branch}`);
+  }
+  for (const seg of branch.split("/")) {
+    if (!seg || seg === "." || seg === "..") {
+      throw new Error(`Invalid GitHub branch name: ${branch}`);
+    }
+  }
+  return branch;
+}
+
+function encodeBranchRef(branch: string): string {
+  return branch
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+}
+
+function headerValue(headers: Record<string, string>, name: string): string | undefined {
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target) return v;
+  }
+  return undefined;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function computeFormatFingerprint(format: VaultFormat): Promise<string> {
+  return sha256Hex(encoder.encode(JSON.stringify(parseVaultFormat(format))));
+}
+
+function extractApiMessage(res: HttpResponse): string {
+  if (res.json && typeof res.json === "object" && "message" in res.json) {
+    const msg = (res.json as { message?: unknown }).message;
+    if (typeof msg === "string" && msg.trim().length > 0) {
+      return msg.trim().slice(0, 200);
+    }
+  }
+  return (res.text ?? "").trim().slice(0, 200);
+}
+
+async function githubRequest(
+  request: HttpRequester,
+  token: string,
+  method: HttpRequestParams["method"],
+  apiPath: string,
+  body?: unknown
+): Promise<HttpResponse> {
+  const url = `https://api.github.com${apiPath}`;
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    Authorization: `Bearer ${token}`,
+    "X-GitHub-Api-Version": "2022-11-28"
+  };
+  let serializedBody: string | undefined;
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    serializedBody = JSON.stringify(body);
+  }
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await request({
+      url,
+      method,
+      headers,
+      ...(serializedBody !== undefined ? { body: serializedBody } : {})
+    });
+
+    const retryAfterRaw = headerValue(res.headers, "retry-after");
+    const isRateLimited =
+      res.status === 429 || (res.status === 403 && retryAfterRaw !== undefined);
+    const isTransient = res.status === 502 || res.status === 503 || res.status === 504;
+
+    if ((isRateLimited || isTransient) && attempt < 2) {
+      const retrySec = retryAfterRaw ? Number.parseInt(retryAfterRaw, 10) : Number.NaN;
+      const delayMs = Number.isFinite(retrySec) && retrySec > 0
+        ? Math.min(retrySec * 1000, 10_000)
+        : 1000 * (attempt + 1);
+      await sleep(delayMs);
+      continue;
+    }
+
+    return res;
+  }
+
+  throw new Error("GitHub API request exceeded retry attempts");
+}
+
+async function fetchGitBlobBytes(
+  request: HttpRequester,
+  token: string,
+  owner: string,
+  repo: string,
+  blobSha: string
+): Promise<Uint8Array> {
+  const res = await githubRequest(
+    request,
+    token,
+    "GET",
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/blobs/${encodeURIComponent(blobSha)}`
+  );
+  if (res.status !== 200) {
+    throw new Error(`Failed to fetch GitHub blob (HTTP ${res.status}): ${extractApiMessage(res)}`);
+  }
+  const data = res.json as { content?: unknown; encoding?: unknown };
+  if (typeof data?.content !== "string") {
+    throw new Error("GitHub blob response is missing content");
+  }
+  if (data.encoding === "base64") {
+    return base64ToBytes(data.content);
+  }
+  if (data.encoding === "utf-8") {
+    return encoder.encode(data.content);
+  }
+  throw new Error(`Unsupported GitHub blob encoding: ${String(data.encoding)}`);
+}
+
+async function createGitBlob(
+  request: HttpRequester,
+  token: string,
+  owner: string,
+  repo: string,
+  bytes: Uint8Array
+): Promise<string> {
+  const res = await githubRequest(
+    request,
+    token,
+    "POST",
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/blobs`,
+    {
+      content: bytesToBase64(bytes),
+      encoding: "base64"
+    }
+  );
+  if (res.status !== 201) {
+    throw new Error(`Failed to upload GitHub blob (HTTP ${res.status}): ${extractApiMessage(res)}`);
+  }
+  const data = res.json as { sha?: unknown };
+  if (typeof data?.sha !== "string" || !/^[0-9a-f]{40}$/i.test(data.sha)) {
+    throw new Error("GitHub blob upload returned invalid SHA");
+  }
+  return data.sha;
+}
+
+async function inspectGithubRepo(
+  request: HttpRequester,
+  token: string,
+  owner: string,
+  repo: string,
+  branch: string
+): Promise<RemoteRepoState> {
+  const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const refRes = await githubRequest(
+    request,
+    token,
+    "GET",
+    `${repoPath}/git/ref/heads/${encodeBranchRef(branch)}`
+  );
+
+  if (refRes.status === 409) {
+    return {
+      emptyRepo: true,
+      headSha: null,
+      formatBlobSha: null,
+      manifestBlobSha: null,
+      existingBlobs: new Map(),
+      otherEntries: []
+    };
+  }
+
+  if (refRes.status === 404) {
+    const repoRes = await githubRequest(request, token, "GET", repoPath);
+    if (repoRes.status === 401) {
+      throw new Error("GitHub token is invalid or expired (HTTP 401)");
+    }
+    if (repoRes.status === 403) {
+      throw new Error(`GitHub token lacks access to ${owner}/${repo} (HTTP 403)`);
+    }
+    if (repoRes.status === 404) {
+      throw new Error(`GitHub repository ${owner}/${repo} was not found or token lacks access`);
+    }
+    if (repoRes.status !== 200) {
+      throw new Error(`GitHub repo check failed (HTTP ${repoRes.status}): ${extractApiMessage(repoRes)}`);
+    }
+
+    const commitsRes = await githubRequest(request, token, "GET", `${repoPath}/commits?per_page=1`);
+    if (commitsRes.status === 409) {
+      return {
+        emptyRepo: true,
+        headSha: null,
+        formatBlobSha: null,
+        manifestBlobSha: null,
+        existingBlobs: new Map(),
+        otherEntries: []
+      };
+    }
+
+    const repoMeta = repoRes.json as { default_branch?: unknown };
+    const defaultBranch = typeof repoMeta?.default_branch === "string" ? repoMeta.default_branch : "main";
+    throw new Error(
+      `Branch "${branch}" does not exist in ${owner}/${repo} (default branch is "${defaultBranch}").`
+    );
+  }
+
+  if (refRes.status === 401) {
+    throw new Error("GitHub token is invalid or expired (HTTP 401)");
+  }
+  if (refRes.status === 403) {
+    throw new Error(`GitHub token lacks access to ${owner}/${repo} (HTTP 403)`);
+  }
+  if (refRes.status !== 200) {
+    throw new Error(`Failed to read branch "${branch}" (HTTP ${refRes.status}): ${extractApiMessage(refRes)}`);
+  }
+
+  const refData = refRes.json as { object?: { sha?: unknown } };
+  const headSha = refData?.object?.sha;
+  if (typeof headSha !== "string" || !/^[0-9a-f]{40}$/i.test(headSha)) {
+    throw new Error("GitHub ref response is missing commit SHA");
+  }
+
+  const commitRes = await githubRequest(
+    request,
+    token,
+    "GET",
+    `${repoPath}/git/commits/${encodeURIComponent(headSha)}`
+  );
+  if (commitRes.status !== 200) {
+    throw new Error(`Failed to read HEAD commit (HTTP ${commitRes.status}): ${extractApiMessage(commitRes)}`);
+  }
+  const commitData = commitRes.json as { tree?: { sha?: unknown } };
+  const treeSha = commitData?.tree?.sha;
+  if (typeof treeSha !== "string" || !/^[0-9a-f]{40}$/i.test(treeSha)) {
+    throw new Error("GitHub commit response is missing tree SHA");
+  }
+
+  const treeRes = await githubRequest(
+    request,
+    token,
+    "GET",
+    `${repoPath}/git/trees/${encodeURIComponent(treeSha)}?recursive=1`
+  );
+  if (treeRes.status !== 200) {
+    throw new Error(`Failed to read repository tree (HTTP ${treeRes.status}): ${extractApiMessage(treeRes)}`);
+  }
+
+  const treeData = treeRes.json as { tree?: unknown; truncated?: boolean };
+  let formatBlobSha: string | null = null;
+  let manifestBlobSha: string | null = null;
+  const existingBlobs = new Map<string, string>();
+  const otherEntries: TreeEntry[] = [];
+
+  if (treeData.truncated === true) {
+    // Fallback for very large repositories: walk root tree and blobs/<xx> shard trees non-recursively.
+    const rootTreeRes = await githubRequest(
+      request,
+      token,
+      "GET",
+      `${repoPath}/git/trees/${encodeURIComponent(treeSha)}`
+    );
+    if (rootTreeRes.status !== 200) {
+      throw new Error(`Failed to read root tree (HTTP ${rootTreeRes.status})`);
+    }
+    const rootItems = ((rootTreeRes.json as { tree?: unknown[] }).tree ?? []) as TreeEntry[];
+    let blobsTreeSha: string | null = null;
+    for (const item of rootItems) {
+      if (item.path === "format.json" && item.type === "blob") {
+        formatBlobSha = item.sha;
+      } else if (item.path === "manifest.enc" && item.type === "blob") {
+        manifestBlobSha = item.sha;
+      } else if (item.path === "blobs" && item.type === "tree") {
+        blobsTreeSha = item.sha;
+      } else if (item.type === "blob" || item.type === "tree" || item.type === "commit") {
+        otherEntries.push({
+          path: item.path,
+          mode: item.mode,
+          type: item.type,
+          sha: item.sha
+        });
+      }
+    }
+
+    if (blobsTreeSha) {
+      const blobsTreeRes = await githubRequest(
+        request,
+        token,
+        "GET",
+        `${repoPath}/git/trees/${encodeURIComponent(blobsTreeSha)}`
+      );
+      if (blobsTreeRes.status !== 200) {
+        throw new Error(`Failed to read blobs tree (HTTP ${blobsTreeRes.status})`);
+      }
+      const shardItems = ((blobsTreeRes.json as { tree?: unknown[] }).tree ?? []) as TreeEntry[];
+      for (const shard of shardItems) {
+        if (shard.type !== "tree" || !/^[0-9a-f]{2}$/.test(shard.path)) continue;
+        const shardRes = await githubRequest(
+          request,
+          token,
+          "GET",
+          `${repoPath}/git/trees/${encodeURIComponent(shard.sha)}`
+        );
+        if (shardRes.status !== 200) {
+          throw new Error(`Failed to read blobs/${shard.path} tree (HTTP ${shardRes.status})`);
+        }
+        const blobItems = ((shardRes.json as { tree?: unknown[] }).tree ?? []) as TreeEntry[];
+        for (const blobItem of blobItems) {
+          if (blobItem.type !== "blob") continue;
+          const fullPath = `blobs/${shard.path}/${blobItem.path}`;
+          const match = BLOB_PATH_RE.exec(fullPath);
+          if (match && match[1] === match[2]!.slice(0, 2) && isValidBlobId(match[2]!)) {
+            existingBlobs.set(match[2]!, blobItem.sha);
+          }
+        }
+      }
+    }
+  } else {
+    const items = (Array.isArray(treeData.tree) ? treeData.tree : []) as TreeEntry[];
+    for (const item of items) {
+      if (item.type === "tree") continue;
+      if (item.path === "format.json" && item.type === "blob") {
+        formatBlobSha = item.sha;
+        continue;
+      }
+      if (item.path === "manifest.enc" && item.type === "blob") {
+        manifestBlobSha = item.sha;
+        continue;
+      }
+      if (item.path.startsWith("blobs/")) {
+        if (item.type === "blob") {
+          const match = BLOB_PATH_RE.exec(item.path);
+          if (match && match[1] === match[2]!.slice(0, 2) && isValidBlobId(match[2]!)) {
+            existingBlobs.set(match[2]!, item.sha);
+          }
+        }
+        continue;
+      }
+      if (item.type === "blob" || item.type === "commit") {
+        otherEntries.push({
+          path: item.path,
+          mode: item.mode,
+          type: item.type,
+          sha: item.sha
+        });
+      }
+    }
+  }
+
+  return {
+    emptyRepo: false,
+    headSha,
+    formatBlobSha,
+    manifestBlobSha,
+    existingBlobs,
+    otherEntries
+  };
+}
+
+export async function fetchGithubHealth(
+  settings: PluginSettings,
+  request: HttpRequester
+): Promise<GithubHealthResult> {
+  if (!settings.githubToken) {
+    throw new Error("GitHub token is not configured");
+  }
+  const { owner, repo } = parseGithubRepo(settings.githubRepo);
+  const branch = validateGithubBranch(settings.githubBranch || "main");
+
+  const repoRes = await githubRequest(
+    request,
+    settings.githubToken,
+    "GET",
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
+  );
+  if (repoRes.status === 401) {
+    throw new Error("GitHub token is invalid or expired (HTTP 401)");
+  }
+  if (repoRes.status === 403) {
+    throw new Error(`GitHub token lacks access to ${owner}/${repo} (HTTP 403)`);
+  }
+  if (repoRes.status === 404) {
+    throw new Error(`GitHub repository ${owner}/${repo} was not found or token lacks access`);
+  }
+  if (repoRes.status !== 200) {
+    throw new Error(`GitHub check failed (HTTP ${repoRes.status}): ${extractApiMessage(repoRes)}`);
+  }
+
+  const repoMeta = repoRes.json as { permissions?: { push?: boolean } };
+  if (repoMeta?.permissions && repoMeta.permissions.push === false) {
+    throw new Error(
+      `GitHub token does not have write access (Contents: Read and write) to ${owner}/${repo}`
+    );
+  }
+
+  const state = await inspectGithubRepo(request, settings.githubToken, owner, repo, branch);
+  return {
+    ok: true,
+    initialized: Boolean(state.formatBlobSha),
+    lastCommitSha: state.headSha,
+    blobCount: state.existingBlobs.size
+  };
+}
+
+export async function executeGithubBackup(params: {
+  settings: PluginSettings;
+  vaultName: string;
+  scanned: ScannedVaultFile[];
+  cachedKeys: VaultKeys | null;
+  onKeysResolved: (keys: VaultKeys) => void;
+  onFormatPinned: (sha256: string) => Promise<void>;
+  onProgress?: (message: string) => void;
+  request: HttpRequester;
+}): Promise<GithubBackupResult> {
+  const {
+    settings,
+    vaultName,
+    scanned,
+    cachedKeys,
+    onKeysResolved,
+    onFormatPinned,
+    onProgress,
+    request
+  } = params;
+
+  if (!settings.githubToken) throw new Error("GitHub token is not configured");
+  if (!settings.passphrase) throw new Error("Vault passphrase is not configured");
+
+  const { owner, repo } = parseGithubRepo(settings.githubRepo);
+  const branch = validateGithubBranch(settings.githubBranch || "main");
+  const token = settings.githubToken;
+  const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+
+  // 1. Inspect GitHub repo & resolve format.json + keys (with SHA-256 format pinning)
+  onProgress?.("Checking GitHub…");
+  const state = await inspectGithubRepo(request, token, owner, repo, branch);
+
+  let keys: VaultKeys;
+  let newFormatToPublish: VaultFormat | undefined;
+  let formatBlobSha = state.formatBlobSha;
+  let formatPinnedThisRun = false;
+
+  if (formatBlobSha) {
+    const formatBytes = await fetchGitBlobBytes(request, token, owner, repo, formatBlobSha);
+    const remoteFormat = parseVaultFormat(JSON.parse(decoder.decode(formatBytes)));
+    const remoteFingerprint = await computeFormatFingerprint(remoteFormat);
+
+    if (settings.pinnedFormatSha256 && settings.pinnedFormatSha256 !== remoteFingerprint) {
+      throw new Error(
+        "GitHub repository returned a different format.json than previously pinned. Verify the repo was not reset or tampered with, or clear the pinned fingerprint in plugin settings."
+      );
+    }
+
+    if (
+      cachedKeys &&
+      JSON.stringify(cachedKeys.format) === JSON.stringify(remoteFormat)
+    ) {
+      keys = cachedKeys;
+    } else {
+      onProgress?.("Deriving key…");
+      keys = await unlockVault(settings.passphrase, remoteFormat);
+      onKeysResolved(keys);
+    }
+
+    if (!settings.pinnedFormatSha256) {
+      await onFormatPinned(remoteFingerprint);
+      formatPinnedThisRun = true;
+    }
+  } else {
+    if (settings.pinnedFormatSha256) {
+      throw new Error(
+        "GitHub repository has no format.json, but this vault already has a pinned format fingerprint. Refusing silent re-initialization; verify repo/branch or reset the pin in settings."
+      );
+    }
+    onProgress?.("Initializing new encrypted vault…");
+    const created = await createNewVault(settings.passphrase);
+    keys = created.keys;
+    newFormatToPublish = created.format;
+    onKeysResolved(keys);
+  }
+
+  // 2. Hash scanned files & plan deterministic blob IDs
+  const entries: ManifestFileEntry[] = [];
+  const fileByPath = new Map<string, ScannedVaultFile>();
+
+  for (let i = 0; i < scanned.length; i++) {
+    const item = scanned[i]!;
+    if (i % 25 === 0) {
+      onProgress?.(`Hashing ${i + 1}/${scanned.length}…`);
+    }
+    const bytes = await item.readBytes();
+    try {
+      const entry = await planFileEntry(keys, item.path, bytes, item.mtime);
+      entries.push(entry);
+      fileByPath.set(entry.path, item);
+    } finally {
+      bytes.fill(0);
+    }
+  }
+
+  const manifest: VaultManifest = {
+    version: 1,
+    createdAt: new Date().toISOString(),
+    vaultName,
+    files: entries
+  };
+  const snapshotTag = await computeSnapshotTag(keys, manifest);
+  const requiredBlobIds = entries.flatMap((e) => e.blobs);
+  const requiredSet = new Set(requiredBlobIds);
+
+  // 3. Check if already up to date (decrypt remote manifest.enc to verify exact snapshot tag & blobs)
+  if (!newFormatToPublish && state.manifestBlobSha) {
+    let allBlobsPresent = state.existingBlobs.size === requiredSet.size;
+    if (allBlobsPresent) {
+      for (const id of requiredSet) {
+        if (!state.existingBlobs.has(id)) {
+          allBlobsPresent = false;
+          break;
+        }
+      }
+    }
+    if (allBlobsPresent) {
+      onProgress?.("Checking snapshot…");
+      try {
+        const remoteManifestEnc = await fetchGitBlobBytes(
+          request,
+          token,
+          owner,
+          repo,
+          state.manifestBlobSha
+        );
+        const remoteManifest = await decryptManifest(keys, remoteManifestEnc);
+        const remoteTag = await computeSnapshotTag(keys, remoteManifest);
+        if (remoteTag === snapshotTag) {
+          return {
+            status: "up_to_date",
+            commitSha: state.headSha,
+            totalFiles: entries.length
+          };
+        }
+      } catch {
+        // If remote manifest cannot be decoded/verified, proceed to write a fresh consistent snapshot.
+      }
+    }
+  }
+
+  // 4. Bootstrap completely empty repository with format.json via Contents API
+  let parentCommitSha = state.headSha;
+  if (state.emptyRepo) {
+    if (!newFormatToPublish) {
+      throw new Error("Cannot initialize empty GitHub repository without format.json");
+    }
+    onProgress?.("Initializing GitHub repository…");
+    const formatJsonBytes = encoder.encode(`${JSON.stringify(newFormatToPublish, null, 2)}\n`);
+    const initRes = await githubRequest(
+      request,
+      token,
+      "PUT",
+      `${repoPath}/contents/format.json`,
+      {
+        message: "Initialize encrypted vault format",
+        content: bytesToBase64(formatJsonBytes),
+        branch
+      }
+    );
+    if (initRes.status !== 201 && initRes.status !== 200) {
+      throw new Error(
+        `Failed to initialize GitHub repository (HTTP ${initRes.status}): ${extractApiMessage(initRes)}`
+      );
+    }
+    const initData = initRes.json as {
+      commit?: { sha?: unknown };
+      content?: { sha?: unknown };
+    };
+    if (
+      typeof initData?.commit?.sha !== "string" ||
+      typeof initData?.content?.sha !== "string"
+    ) {
+      throw new Error("GitHub repository initialization returned incomplete metadata");
+    }
+    parentCommitSha = initData.commit.sha;
+    formatBlobSha = initData.content.sha;
+    await onFormatPinned(await computeFormatFingerprint(newFormatToPublish));
+    formatPinnedThisRun = true;
+  }
+
+  if (!parentCommitSha) {
+    throw new Error("Missing parent commit SHA for GitHub backup commit");
+  }
+
+  // 5. Encrypt & upload only missing blobs to GitHub Git Data API
+  const missingSet = new Set<string>();
+  for (const id of requiredSet) {
+    if (!state.existingBlobs.has(id)) {
+      missingSet.add(id);
+    }
+  }
+
+  let removedBlobs = 0;
+  for (const id of state.existingBlobs.keys()) {
+    if (!requiredSet.has(id)) {
+      removedBlobs += 1;
+    }
+  }
+
+  const entriesNeedingUpload = entries.filter((e) => e.blobs.some((b) => missingSet.has(b)));
+  const uploadedBlobShas = new Map<string, string>();
+  const totalMissing = missingSet.size;
+  let uploadedCount = 0;
+  let cancelled = false;
+
+  const concurrency = 3;
+  const queue = [...entriesNeedingUpload];
+  const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+    while (!cancelled && queue.length > 0) {
+      const entry = queue.shift()!;
+      let plain: Uint8Array | null = null;
+      try {
+        const sourceFile = fileByPath.get(entry.path)!;
+        plain = await sourceFile.readBytes();
+        if (plain.byteLength !== entry.size || (await sha256Hex(plain)) !== entry.sha256) {
+          throw new Error(
+            `File "${entry.path}" changed while backup was running. Please retry the backup.`
+          );
+        }
+
+        const encryptedBlobs = await encryptFileBlobs(keys, entry, plain, missingSet);
+        plain.fill(0);
+        plain = null;
+
+        for (const blob of encryptedBlobs) {
+          if (cancelled) return;
+          const gitSha = await createGitBlob(request, token, owner, repo, blob.bytes);
+          uploadedBlobShas.set(blob.blobId, gitSha);
+          uploadedCount += 1;
+          if (!cancelled) {
+            onProgress?.(`Uploading ${uploadedCount}/${totalMissing}…`);
+          }
+        }
+      } catch (err) {
+        cancelled = true;
+        throw err;
+      } finally {
+        if (plain) plain.fill(0);
+      }
+    }
+  });
+
+  const settled = await Promise.allSettled(workers);
+  const firstFailure = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
+  if (firstFailure) {
+    throw firstFailure.reason;
+  }
+
+  // 6. Upload format.json (if non-empty repo without format.json yet) & manifest.enc
+  onProgress?.("Committing to GitHub…");
+  if (newFormatToPublish && !formatBlobSha) {
+    const formatJsonBytes = encoder.encode(`${JSON.stringify(newFormatToPublish, null, 2)}\n`);
+    formatBlobSha = await createGitBlob(request, token, owner, repo, formatJsonBytes);
+  }
+  if (!formatBlobSha) {
+    throw new Error("Missing format.json blob SHA");
+  }
+
+  const manifestEnc = await encryptManifest(keys, manifest);
+  const manifestBlobSha = await createGitBlob(request, token, owner, repo, manifestEnc);
+
+  // 7. Create fresh tree (omitting base_tree atomically prunes deleted blobs while keeping non-backup files)
+  const treeEntries: TreeEntry[] = [
+    ...state.otherEntries,
+    { path: "format.json", mode: "100644", type: "blob", sha: formatBlobSha },
+    { path: "manifest.enc", mode: "100644", type: "blob", sha: manifestBlobSha }
+  ];
+
+  const sortedActiveBlobIds = [...requiredSet].sort();
+  for (const blobId of sortedActiveBlobIds) {
+    const gitSha = uploadedBlobShas.get(blobId) ?? state.existingBlobs.get(blobId);
+    if (!gitSha) {
+      throw new Error(`Missing uploaded Git blob SHA for ${blobId}`);
+    }
+    treeEntries.push({
+      path: blobRepoPath(blobId),
+      mode: "100644",
+      type: "blob",
+      sha: gitSha
+    });
+  }
+
+  const createTreeRes = await githubRequest(request, token, "POST", `${repoPath}/git/trees`, {
+    tree: treeEntries
+  });
+  if (createTreeRes.status !== 201) {
+    throw new Error(
+      `Failed to create GitHub tree (HTTP ${createTreeRes.status}): ${extractApiMessage(createTreeRes)}`
+    );
+  }
+  const newTreeSha = (createTreeRes.json as { sha?: unknown })?.sha;
+  if (typeof newTreeSha !== "string") {
+    throw new Error("GitHub tree creation returned invalid SHA");
+  }
+
+  // 8. Create commit & fast-forward branch ref (never force-push)
+  const createCommitRes = await githubRequest(request, token, "POST", `${repoPath}/git/commits`, {
+    message: `Backup snapshot ${new Date().toISOString()}`,
+    tree: newTreeSha,
+    parents: [parentCommitSha]
+  });
+  if (createCommitRes.status !== 201) {
+    throw new Error(
+      `Failed to create GitHub commit (HTTP ${createCommitRes.status}): ${extractApiMessage(createCommitRes)}`
+    );
+  }
+  const newCommitSha = (createCommitRes.json as { sha?: unknown })?.sha;
+  if (typeof newCommitSha !== "string") {
+    throw new Error("GitHub commit creation returned invalid SHA");
+  }
+
+  const updateRefRes = await githubRequest(
+    request,
+    token,
+    "PATCH",
+    `${repoPath}/git/refs/heads/${encodeBranchRef(branch)}`,
+    {
+      sha: newCommitSha,
+      force: false
+    }
+  );
+  if (updateRefRes.status === 422) {
+    throw new Error(
+      "Remote branch was updated by another backup while this backup was running. Please retry."
+    );
+  }
+  if (updateRefRes.status !== 200) {
+    throw new Error(
+      `Failed to update branch "${branch}" (HTTP ${updateRefRes.status}): ${extractApiMessage(updateRefRes)}`
+    );
+  }
+
+  if (newFormatToPublish && !formatPinnedThisRun) {
+    await onFormatPinned(await computeFormatFingerprint(newFormatToPublish));
+  }
+
+  return {
+    status: "committed",
+    commitSha: newCommitSha,
+    addedBlobs: uploadedBlobShas.size,
+    removedBlobs,
+    totalFiles: entries.length
+  };
+}

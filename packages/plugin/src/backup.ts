@@ -17,7 +17,34 @@ import {
   type VaultKeys,
   type VaultManifest
 } from "@oegb/core";
+import {
+  executeGithubBackup,
+  fetchGithubHealth,
+  type HttpRequester
+} from "./github-backend.js";
 import type { PluginSettings } from "./settings-model.js";
+
+const obsidianRequester: HttpRequester = async (params) => {
+  const res = await requestUrl({
+    url: params.url,
+    method: params.method,
+    headers: params.headers,
+    body: params.body,
+    throw: false
+  });
+  let parsedJson: unknown = null;
+  try {
+    parsedJson = res.json;
+  } catch {
+    parsedJson = null;
+  }
+  return {
+    status: res.status,
+    headers: res.headers ?? {},
+    text: res.text ?? "",
+    json: parsedJson
+  };
+};
 
 const encoder = new TextEncoder();
 
@@ -191,6 +218,9 @@ export async function scanVaultFiles(
 }
 
 export async function fetchHealth(settings: PluginSettings): Promise<HealthResponse> {
+  if (settings.backendMode === "github") {
+    return fetchGithubHealth(settings, obsidianRequester);
+  }
   if (!settings.serverUrl) {
     throw new Error("Backup server URL is not configured");
   }
@@ -236,6 +266,21 @@ export async function executeBackup(params: {
   const { vault, pluginId, pluginDir, onKeysResolved, onFormatPinned, onProgress } = params;
   // Snapshot settings at start so mid-backup edits cannot bypass URL/pin checks.
   const settings: PluginSettings = { ...params.settings };
+  if (settings.backendMode === "github") {
+    onProgress?.("Scanning vault…");
+    const scanned = await scanVaultFiles(vault, pluginId, settings, pluginDir);
+    return executeGithubBackup({
+      settings,
+      vaultName: vault.getName(),
+      scanned,
+      cachedKeys: params.cachedKeys,
+      onKeysResolved,
+      onFormatPinned,
+      onProgress,
+      request: obsidianRequester
+    });
+  }
+
   if (!settings.serverUrl) throw new Error("Backup server URL is not configured");
   if (!settings.apiToken) throw new Error("API token is not configured");
   if (!settings.passphrase) throw new Error("Vault passphrase is not configured");

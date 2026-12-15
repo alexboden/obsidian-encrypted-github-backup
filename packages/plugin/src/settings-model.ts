@@ -1,4 +1,10 @@
+export type BackendMode = "github" | "server";
+
 export interface PluginSettings {
+  backendMode: BackendMode;
+  githubRepo: string;
+  githubBranch: string;
+  githubToken: string;
   serverUrl: string;
   apiToken: string;
   passphrase: string;
@@ -10,6 +16,10 @@ export interface PluginSettings {
 }
 
 export const DEFAULT_SETTINGS: PluginSettings = {
+  backendMode: "github",
+  githubRepo: "",
+  githubBranch: "main",
+  githubToken: "",
   serverUrl: "",
   apiToken: "",
   passphrase: "",

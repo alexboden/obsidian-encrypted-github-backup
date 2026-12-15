@@ -153,13 +153,14 @@ export function bytesToBase64(bytes: Uint8Array): string {
 }
 
 export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const clean = b64.replace(/\s+/g, "");
   if (typeof Buffer !== "undefined") {
-    const buf = Buffer.from(b64, "base64");
+    const buf = Buffer.from(clean, "base64");
     const out = new Uint8Array(new ArrayBuffer(buf.length));
     out.set(buf);
     return out;
   }
-  const binary = atob(b64);
+  const binary = atob(clean);
   const out = new Uint8Array(new ArrayBuffer(binary.length));
   for (let i = 0; i < binary.length; i++) {
     out[i] = binary.charCodeAt(i);
