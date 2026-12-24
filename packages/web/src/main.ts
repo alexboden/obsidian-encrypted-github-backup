@@ -310,6 +310,15 @@ function render(): void {
       </section>
 
       <article class="context">
+        <h2>Setting up the Obsidian plugin</h2>
+        <p>Install the companion plugin on desktop or mobile to automatically encrypt your vault locally and push snapshots directly to GitHub—no server required.</p>
+        <ol>
+          <li><strong>Create a backup repository:</strong> Make a new empty repository on GitHub (private or public), such as <code>your-username/vault-backup</code>.</li>
+          <li><strong>Create a fine-grained GitHub token:</strong> Open <a href="https://github.com/settings/personal-access-tokens/new" rel="noopener noreferrer">GitHub → Fine-grained tokens</a>, set <em>Repository access</em> to <strong>Only select repositories</strong> (your backup repo), and grant <strong>Contents: Read and write</strong>.</li>
+          <li><strong>Install the plugin in Obsidian:</strong> Search for <strong>Encrypted GitHub Backup</strong> in <em>Settings → Community plugins → Browse</em> (or install via <a href="https://github.com/TfTHacker/obsidian42-brat" rel="noopener noreferrer">BRAT</a> using <code>alexboden/obsidian-encrypted-github-backup</code>, or copy <code>manifest.json</code>, <code>main.js</code>, and <code>styles.css</code> from <a href="https://github.com/alexboden/obsidian-encrypted-github-backup/releases/latest" rel="noopener noreferrer">GitHub Releases</a>).</li>
+          <li><strong>Configure and back up:</strong> In <em>Settings → Encrypted GitHub Backup</em>, enter your <code>owner/repo</code>, branch (<code>main</code>), GitHub token, and a strong vault passphrase—save the passphrase in a password manager, as it cannot be recovered if lost. Click <strong>Test connection</strong>, then <strong>Back up now</strong>.</li>
+        </ol>
+
         <h2>How decryption works</h2>
         <p>Your vault is encrypted before it ever reaches GitHub, so the repository only contains <code>format.json</code>, an encrypted file manifest, and opaque ciphertext blobs. Nothing is sent to a backend server when you restore here.</p>
         <div class="formula" aria-label="Decryption pipeline: Passphrase through Argon2id, HKDF-SHA256, and AES-256-GCM to vault zip">
@@ -323,7 +332,7 @@ function render(): void {
           <span class="arrow" aria-hidden="true">→</span>
           <span><strong>Vault .zip</strong></span>
         </div>
-        <p>Every file is authenticated with AES-GCM and verified against its SHA-256 hash before your browser packages the archive. Source code and plugin instructions are on <a href="https://github.com/alexboden/obsidian-encrypted-github-backup" rel="noopener noreferrer">GitHub</a>.</p>
+        <p>Every file is authenticated with AES-GCM and verified against its SHA-256 hash before your browser packages the archive. Source code and CLI recovery docs are on <a href="https://github.com/alexboden/obsidian-encrypted-github-backup" rel="noopener noreferrer">GitHub</a>.</p>
       </article>
     </main>
   `;
