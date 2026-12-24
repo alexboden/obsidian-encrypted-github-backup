@@ -36,13 +36,26 @@ let progressText = "";
 let statusMessage: string | null = null;
 let errorMessage: string | null = null;
 
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  attrs?: Record<string, string | boolean>,
+  ...children: Array<Node | string>
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === false) continue;
+      if (v === true) {
+        node.setAttribute(k, "");
+      } else {
+        node.setAttribute(k, v);
+      }
+    }
+  }
+  for (const child of children) {
+    node.append(typeof child === "string" ? document.createTextNode(child) : child);
+  }
+  return node;
 }
 
 function formatBytes(bytes: number): string {
@@ -57,13 +70,11 @@ function triggerDownload(bytes: Uint8Array, filename: string): void {
   const blob = new Blob([copy], { type: "application/zip" });
   copy.fill(0);
   const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
+  const a = el("a", { href: url, download: filename });
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => {
+  window.setTimeout(() => {
     URL.revokeObjectURL(url);
   }, 60_000);
 }
@@ -98,28 +109,25 @@ function updateCommitSelectInPlace(
   const container = document.getElementById(containerId);
   if (!container) return;
   if (list.length === 0) {
-    container.innerHTML = "";
+    container.replaceChildren();
     return;
   }
-  container.innerHTML = `
-    <div class="field">
-      <label for="${selectId}">Pick snapshot</label>
-      <select id="${selectId}">
-        ${list
-          .map(
-            (c) =>
-              `<option value="${escapeHtml(c.sha)}" ${c.sha === currentRef ? "selected" : ""}>${escapeHtml(c.date.slice(0, 16).replace("T", " "))} · ${escapeHtml(c.sha.slice(0, 7))}</option>`
-          )
-          .join("")}
-      </select>
-    </div>
-  `;
-  const sel = document.getElementById(selectId) as HTMLSelectElement | null;
-  sel?.addEventListener("change", () => {
+
+  const sel = el("select", { id: selectId });
+  for (const c of list) {
+    const labelText = `${c.date.slice(0, 16).replace("T", " ")} · ${c.sha.slice(0, 7)}`;
+    const opt = el("option", { value: c.sha }, labelText);
+    opt.selected = c.sha === currentRef;
+    sel.append(opt);
+  }
+  sel.addEventListener("change", () => {
     onPick(sel.value);
     const refEl = document.getElementById(refInputId) as HTMLInputElement | null;
     if (refEl) refEl.value = sel.value;
   });
+
+  const field = el("div", { class: "field" }, el("label", { for: selectId }, "Pick snapshot"), sel);
+  container.replaceChildren(field);
 }
 
 async function handleDecryptAndDownload(params: {
@@ -159,11 +167,12 @@ async function handleDecryptAndDownload(params: {
     const format = parseVaultFormat(JSON.parse(decoder.decode(formatRaw)));
 
     setProgress("Deriving key…");
-    keys = await unlockVault(params.passphrase, format);
+    const activeKeys = await unlockVault(params.passphrase, format);
+    keys = activeKeys;
 
     setProgress("Decrypting manifest…");
     const manifestBytes = await source.readFile("manifest.enc");
-    const manifest = await decryptManifest(keys, manifestBytes);
+    const manifest = await decryptManifest(activeKeys, manifestBytes);
 
     const total = manifest.files.length;
     let completed = 0;
@@ -176,10 +185,11 @@ async function handleDecryptAndDownload(params: {
     setProgress(`Decrypting 0/${total}…`);
     const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
       while (!cancelled && queue.length > 0) {
-        const entry = queue.shift()!;
+        const entry = queue.shift();
+        if (!entry) break;
         try {
           const chunks = await fetchBlobChunks(source, entry.blobs);
-          const data = await decryptFileBlobs(keys!, entry, chunks);
+          const data = await decryptFileBlobs(activeKeys, entry, chunks);
           if (cancelled) {
             data.fill(0);
             return;
@@ -234,104 +244,339 @@ async function handleDecryptAndDownload(params: {
 }
 
 function render(): void {
-  appEl.innerHTML = `
-    <main>
-      <nav class="site-nav" aria-label="Pages">
-        <a href="./" class="active" aria-current="page">Extract</a>
-        <a href="./setup/">Setup</a>
-      </nav>
+  const nav = el(
+    "nav",
+    { class: "site-nav", "aria-label": "Pages" },
+    el("a", { href: "./", class: "active", "aria-current": "page" }, "Extract"),
+    el("a", { href: "./setup/" }, "Setup")
+  );
 
-      <section class="decryptor" aria-labelledby="page-title">
-        <header>
-          <h1 id="page-title">Extract Vault</h1>
-          <p class="subtitle">Decrypt and download your encrypted Obsidian backup as a .zip.</p>
-        </header>
+  const header = el(
+    "header",
+    undefined,
+    el("h1", { id: "page-title" }, "Extract Vault"),
+    el("p", { class: "subtitle" }, "Decrypt and download your encrypted Obsidian backup as a .zip.")
+  );
 
-        <div class="field">
-          <span class="label">Backup source</span>
-          <div class="tabs" role="tablist" aria-label="Backup source">
-            <button type="button" class="tab ${mode === "github" ? "active" : ""}" id="tab-github" role="tab" aria-selected="${mode === "github" ? "true" : "false"}" ${busy ? "disabled" : ""}>GitHub Repo</button>
-            <button type="button" class="tab ${mode === "local" ? "active" : ""}" id="tab-local" role="tab" aria-selected="${mode === "local" ? "true" : "false"}" ${busy ? "disabled" : ""}>Local ZIP / Folder</button>
-          </div>
-        </div>
+  const tabGithub = el(
+    "button",
+    {
+      type: "button",
+      class: `tab${mode === "github" ? " active" : ""}`,
+      id: "tab-github",
+      role: "tab",
+      "aria-selected": mode === "github" ? "true" : "false",
+      disabled: busy
+    },
+    "GitHub Repo"
+  );
+  const tabLocal = el(
+    "button",
+    {
+      type: "button",
+      class: `tab${mode === "local" ? " active" : ""}`,
+      id: "tab-local",
+      role: "tab",
+      "aria-selected": mode === "local" ? "true" : "false",
+      disabled: busy
+    },
+    "Local ZIP / Folder"
+  );
 
-        <form id="decrypt-form">
-          ${
-            mode === "github"
-              ? `
-            <div class="field">
-              <label for="repo-input">Repository URL or owner/repo</label>
-              <input id="repo-input" type="text" placeholder="https://github.com/user/vault-backup" value="${escapeHtml(githubInput)}" autocomplete="off" spellcheck="false" ${busy ? "disabled" : ""} required />
-            </div>
+  const switchTab = (next: Mode) => {
+    if (busy) return;
+    historySeq += 1;
+    mode = next;
+    errorMessage = null;
+    statusMessage = null;
+    render();
+  };
+  tabGithub.addEventListener("click", () => switchTab("github"));
+  tabLocal.addEventListener("click", () => switchTab("local"));
 
-            <details class="advanced" ${commits.length > 0 ? "open" : ""}>
-              <summary>Branch, commit history, or private repository</summary>
-              <div class="field">
-                <label for="ref-input">Branch or commit SHA</label>
-                <div class="row">
-                  <input id="ref-input" type="text" value="${escapeHtml(refInput)}" placeholder="main" autocomplete="off" spellcheck="false" ${busy ? "disabled" : ""} />
-                  <button type="button" id="load-commits-btn" ${busy ? "disabled" : ""}>History</button>
-                </div>
-              </div>
-              <div id="github-commits-slot"></div>
-              <div class="field">
-                <label for="pat-input">GitHub token (optional, private repos only)</label>
-                <input id="pat-input" type="password" placeholder="github_pat_…" autocomplete="off" ${busy ? "disabled" : ""} />
-              </div>
-            </details>
-          `
-              : `
-            <div class="field">
-              <span class="label">Backup archive or cloned folder</span>
-              <div class="file-buttons">
-                <label>
-                  Select .zip
-                  <input id="zip-input" type="file" accept=".zip,application/zip" ${busy ? "disabled" : ""} />
-                </label>
-                <label>
-                  Select folder
-                  <input id="dir-input" type="file" webkitdirectory directory multiple ${busy ? "disabled" : ""} />
-                </label>
-              </div>
-              ${localSource ? `<div class="picked-label">Selected: ${escapeHtml(localSource.label)}</div>` : ""}
-            </div>
-          `
+  const sourceField = el(
+    "div",
+    { class: "field" },
+    el("span", { class: "label" }, "Backup source"),
+    el("div", { class: "tabs", role: "tablist", "aria-label": "Backup source" }, tabGithub, tabLocal)
+  );
+
+  const form = el("form", { id: "decrypt-form" });
+  let patEl: HTMLInputElement | null = null;
+
+  if (mode === "github") {
+    const repoEl = el("input", {
+      id: "repo-input",
+      type: "text",
+      placeholder: "https://github.com/user/vault-backup",
+      autocomplete: "off",
+      spellcheck: "false",
+      disabled: busy,
+      required: true
+    });
+    repoEl.value = githubInput;
+    repoEl.addEventListener("input", () => {
+      githubInput = repoEl.value;
+    });
+
+    const refEl = el("input", {
+      id: "ref-input",
+      type: "text",
+      placeholder: "main",
+      autocomplete: "off",
+      spellcheck: "false",
+      disabled: busy
+    });
+    refEl.value = refInput;
+    refEl.addEventListener("input", () => {
+      refInput = refEl.value;
+    });
+
+    const loadGhBtn = el("button", { type: "button", id: "load-commits-btn", disabled: busy }, "History");
+    patEl = el("input", {
+      id: "pat-input",
+      type: "password",
+      placeholder: "github_pat_…",
+      autocomplete: "off",
+      disabled: busy
+    });
+
+    const currentPatEl = patEl;
+    loadGhBtn.addEventListener("click", () => {
+      if (busy) return;
+      const reqSeq = ++historySeq;
+      errorMessage = null;
+      updateMessagesInPlace();
+      loadGhBtn.disabled = true;
+      void (async () => {
+        try {
+          const parsed = parseGitHubInput(githubInput);
+          const branchRef = refInput.trim() || parsed.ref || undefined;
+          const fetched = await listGitHubCommits(
+            parsed.owner,
+            parsed.repo,
+            currentPatEl.value.trim() || undefined,
+            branchRef
+          );
+          if (reqSeq !== historySeq || mode !== "github" || busy) return;
+          commits = fetched;
+          if (commits[0]) {
+            refInput = commits[0].sha;
+            refEl.value = refInput;
           }
+          updateCommitSelectInPlace(
+            "github-commits-slot",
+            "commit-select",
+            "ref-input",
+            commits,
+            refInput,
+            (sha) => {
+              refInput = sha;
+            }
+          );
+        } catch (err) {
+          if (reqSeq !== historySeq) return;
+          errorMessage = err instanceof Error ? err.message : String(err);
+          updateMessagesInPlace();
+        } finally {
+          loadGhBtn.disabled = busy;
+        }
+      })();
+    });
 
-          <div class="field">
-            <label for="pass-input">Vault passphrase</label>
-            <input id="pass-input" type="password" placeholder="Enter your vault passphrase" autocomplete="off" ${busy ? "disabled" : ""} required />
-          </div>
+    const details = el(
+      "details",
+      { class: "advanced", open: commits.length > 0 },
+      el("summary", undefined, "Branch, commit history, or private repository"),
+      el(
+        "div",
+        { class: "field" },
+        el("label", { for: "ref-input" }, "Branch or commit SHA"),
+        el("div", { class: "row" }, refEl, loadGhBtn)
+      ),
+      el("div", { id: "github-commits-slot" }),
+      el(
+        "div",
+        { class: "field" },
+        el("label", { for: "pat-input" }, "GitHub token (optional, private repos only)"),
+        patEl
+      )
+    );
 
-          <button type="submit" class="primary" id="submit-btn" ${busy ? "disabled" : ""}>
-            ${escapeHtml(busy ? progressText || "Decrypting…" : "Decrypt & Download Vault (.zip)")}
-          </button>
+    form.append(
+      el("div", { class: "field" }, el("label", { for: "repo-input" }, "Repository URL or owner/repo"), repoEl),
+      details
+    );
+  } else {
+    const zipInput = el("input", {
+      id: "zip-input",
+      type: "file",
+      accept: ".zip,application/zip",
+      disabled: busy
+    });
+    zipInput.addEventListener("change", () => {
+      if (busy) return;
+      const file = zipInput.files?.[0];
+      if (!file) return;
+      void (async () => {
+        try {
+          localSource = await createZipRepoSource(file);
+          errorMessage = null;
+        } catch (err) {
+          errorMessage = err instanceof Error ? err.message : String(err);
+        }
+        render();
+      })();
+    });
 
-          <div class="status" id="status-msg" role="status" ${statusMessage ? "" : "hidden"}>${escapeHtml(statusMessage ?? "")}</div>
-          <div class="error" id="error-msg" role="alert" ${errorMessage ? "" : "hidden"}>${escapeHtml(errorMessage ?? "")}</div>
-        </form>
+    const dirInput = el("input", {
+      id: "dir-input",
+      type: "file",
+      webkitdirectory: true,
+      directory: true,
+      multiple: true,
+      disabled: busy
+    });
+    dirInput.addEventListener("change", () => {
+      if (busy) return;
+      if (!dirInput.files || dirInput.files.length === 0) return;
+      const selectedFiles = dirInput.files;
+      void (async () => {
+        try {
+          localSource = await createDirectoryRepoSource(selectedFiles);
+          errorMessage = null;
+        } catch (err) {
+          errorMessage = err instanceof Error ? err.message : String(err);
+        }
+        render();
+      })();
+    });
 
-        <p class="disclaimer">Decryption and integrity verification run locally in your browser. Passphrases and tokens are cleared immediately after download.</p>
-      </section>
+    const localField = el(
+      "div",
+      { class: "field" },
+      el("span", { class: "label" }, "Backup archive or cloned folder"),
+      el(
+        "div",
+        { class: "file-buttons" },
+        el("label", undefined, "Select .zip", zipInput),
+        el("label", undefined, "Select folder", dirInput)
+      )
+    );
+    if (localSource) {
+      localField.append(el("div", { class: "picked-label" }, `Selected: ${localSource.label}`));
+    }
+    form.append(localField);
+  }
 
-      <article class="context">
-        <h2>How decryption works</h2>
-        <p>Your vault is encrypted before it ever reaches GitHub, so the repository only contains <code>format.json</code>, an encrypted file manifest, and opaque ciphertext blobs. Nothing is sent to a backend server when you restore here.</p>
-        <div class="formula" aria-label="Decryption pipeline: Passphrase through Argon2id, HKDF-SHA256, and AES-256-GCM to vault zip">
-          <span>Passphrase</span>
-          <span class="arrow" aria-hidden="true">→</span>
-          <span>Argon2id</span>
-          <span class="arrow" aria-hidden="true">→</span>
-          <span>HKDF-SHA256</span>
-          <span class="arrow" aria-hidden="true">→</span>
-          <span>AES-256-GCM</span>
-          <span class="arrow" aria-hidden="true">→</span>
-          <span><strong>Vault .zip</strong></span>
-        </div>
-        <p>Every file is authenticated with AES-GCM and verified against its SHA-256 hash before your browser packages the archive. Need to configure Obsidian backups first? Read the <a href="./setup/">Setup guide</a> or view the source on <a href="https://github.com/alexboden/obsidian-encrypted-github-backup" rel="noopener noreferrer">GitHub</a>.</p>
-      </article>
-    </main>
-  `;
+  const passEl = el("input", {
+    id: "pass-input",
+    type: "password",
+    placeholder: "Enter your vault passphrase",
+    autocomplete: "off",
+    disabled: busy,
+    required: true
+  });
+
+  const submitBtn = el(
+    "button",
+    { type: "submit", class: "primary", id: "submit-btn", disabled: busy },
+    busy ? progressText || "Decrypting…" : "Decrypt & Download Vault (.zip)"
+  );
+
+  const statusDiv = el(
+    "div",
+    { class: "status", id: "status-msg", role: "status", hidden: !statusMessage },
+    statusMessage ?? ""
+  );
+  const errorDiv = el(
+    "div",
+    { class: "error", id: "error-msg", role: "alert", hidden: !errorMessage },
+    errorMessage ?? ""
+  );
+
+  form.append(
+    el("div", { class: "field" }, el("label", { for: "pass-input" }, "Vault passphrase"), passEl),
+    submitBtn,
+    statusDiv,
+    errorDiv
+  );
+
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (busy) return;
+    historySeq += 1;
+    const passphrase = passEl.value;
+    const githubToken = patEl?.value.trim() ?? "";
+
+    passEl.value = "";
+    if (patEl) patEl.value = "";
+
+    void handleDecryptAndDownload({ passphrase, githubToken });
+  });
+
+  const decryptorSection = el(
+    "section",
+    { class: "decryptor", "aria-labelledby": "page-title" },
+    header,
+    sourceField,
+    form,
+    el(
+      "p",
+      { class: "disclaimer" },
+      "Decryption and integrity verification run locally in your browser. Passphrases and tokens are cleared immediately after download."
+    )
+  );
+
+  const pipeline = el(
+    "div",
+    {
+      class: "formula",
+      "aria-label":
+        "Decryption pipeline: Passphrase through Argon2id, HKDF-SHA256, and AES-256-GCM to vault zip"
+    },
+    el("span", undefined, "Passphrase"),
+    el("span", { class: "arrow", "aria-hidden": "true" }, "→"),
+    el("span", undefined, "Argon2id"),
+    el("span", { class: "arrow", "aria-hidden": "true" }, "→"),
+    el("span", undefined, "HKDF-SHA256"),
+    el("span", { class: "arrow", "aria-hidden": "true" }, "→"),
+    el("span", undefined, "AES-256-GCM"),
+    el("span", { class: "arrow", "aria-hidden": "true" }, "→"),
+    el("span", undefined, el("strong", undefined, "Vault .zip"))
+  );
+
+  const contextArticle = el(
+    "article",
+    { class: "context" },
+    el("h2", undefined, "How decryption works"),
+    el(
+      "p",
+      undefined,
+      "Your vault is encrypted before it ever reaches GitHub, so the repository only contains ",
+      el("code", undefined, "format.json"),
+      ", an encrypted file manifest, and opaque ciphertext blobs. Nothing is sent to a backend server when you restore here."
+    ),
+    pipeline,
+    el(
+      "p",
+      undefined,
+      "Every file is authenticated with AES-GCM and verified against its SHA-256 hash before your browser packages the archive. Need to configure Obsidian backups first? Read the ",
+      el("a", { href: "./setup/" }, "Setup guide"),
+      " or view the source on ",
+      el(
+        "a",
+        {
+          href: "https://github.com/alexboden/obsidian-encrypted-github-backup",
+          rel: "noopener noreferrer"
+        },
+        "GitHub"
+      ),
+      "."
+    )
+  );
+
+  appEl.replaceChildren(el("main", undefined, nav, decryptorSection, contextArticle));
 
   if (mode === "github" && commits.length > 0) {
     updateCommitSelectInPlace(
@@ -345,114 +590,6 @@ function render(): void {
       }
     );
   }
-
-  const switchTab = (next: Mode) => {
-    if (busy) return;
-    historySeq += 1;
-    mode = next;
-    errorMessage = null;
-    statusMessage = null;
-    render();
-  };
-
-  document.getElementById("tab-github")?.addEventListener("click", () => switchTab("github"));
-  document.getElementById("tab-local")?.addEventListener("click", () => switchTab("local"));
-
-  const form = document.getElementById("decrypt-form") as HTMLFormElement | null;
-
-  const repoEl = document.getElementById("repo-input") as HTMLInputElement | null;
-  repoEl?.addEventListener("input", () => {
-    githubInput = repoEl.value;
-  });
-
-  const refEl = document.getElementById("ref-input") as HTMLInputElement | null;
-  refEl?.addEventListener("input", () => {
-    refInput = refEl.value;
-  });
-
-  const loadGhBtn = document.getElementById("load-commits-btn") as HTMLButtonElement | null;
-  loadGhBtn?.addEventListener("click", async () => {
-    if (busy) return;
-    const reqSeq = ++historySeq;
-    errorMessage = null;
-    updateMessagesInPlace();
-    loadGhBtn.disabled = true;
-    try {
-      const patEl = document.getElementById("pat-input") as HTMLInputElement | null;
-      const parsed = parseGitHubInput(githubInput);
-      const branchRef = refInput.trim() || parsed.ref || undefined;
-      const fetched = await listGitHubCommits(
-        parsed.owner,
-        parsed.repo,
-        patEl?.value.trim() || undefined,
-        branchRef
-      );
-      if (reqSeq !== historySeq || mode !== "github") return;
-      commits = fetched;
-      if (commits[0]) {
-        refInput = commits[0].sha;
-        if (refEl) refEl.value = refInput;
-      }
-      updateCommitSelectInPlace(
-        "github-commits-slot",
-        "commit-select",
-        "ref-input",
-        commits,
-        refInput,
-        (sha) => {
-          refInput = sha;
-        }
-      );
-    } catch (err) {
-      if (reqSeq !== historySeq) return;
-      errorMessage = err instanceof Error ? err.message : String(err);
-      updateMessagesInPlace();
-    } finally {
-      loadGhBtn.disabled = busy;
-    }
-  });
-
-  const zipInput = document.getElementById("zip-input") as HTMLInputElement | null;
-  zipInput?.addEventListener("change", async () => {
-    if (busy) return;
-    const file = zipInput.files?.[0];
-    if (!file) return;
-    try {
-      localSource = await createZipRepoSource(file);
-      errorMessage = null;
-    } catch (err) {
-      errorMessage = err instanceof Error ? err.message : String(err);
-    }
-    render();
-  });
-
-  const dirInput = document.getElementById("dir-input") as HTMLInputElement | null;
-  dirInput?.addEventListener("change", async () => {
-    if (busy) return;
-    if (!dirInput.files || dirInput.files.length === 0) return;
-    try {
-      localSource = await createDirectoryRepoSource(dirInput.files);
-      errorMessage = null;
-    } catch (err) {
-      errorMessage = err instanceof Error ? err.message : String(err);
-    }
-    render();
-  });
-
-  form?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    if (busy) return;
-    const passEl = document.getElementById("pass-input") as HTMLInputElement;
-    const patEl = document.getElementById("pat-input") as HTMLInputElement | null;
-
-    const passphrase = passEl.value;
-    const githubToken = patEl?.value.trim() ?? "";
-
-    passEl.value = "";
-    if (patEl) patEl.value = "";
-
-    void handleDecryptAndDownload({ passphrase, githubToken });
-  });
 }
 
 render();

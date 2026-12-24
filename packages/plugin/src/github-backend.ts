@@ -127,6 +127,14 @@ export function parseGithubRepo(raw: string): { owner: string; repo: string } {
   return { owner, repo };
 }
 
+function hasUnsafeBranchChars(branch: string): boolean {
+  for (let i = 0; i < branch.length; i++) {
+    const code = branch.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return /[~^:?*[\\]/.test(branch);
+}
+
 export function validateGithubBranch(raw: string): string {
   const branch = raw.trim();
   if (!branch) {
@@ -139,7 +147,7 @@ export function validateGithubBranch(raw: string): string {
     branch.endsWith(".") ||
     branch.includes("..") ||
     branch.includes("@{") ||
-    /[\x00-\x20\x7f~^:?*[\\]/.test(branch)
+    hasUnsafeBranchChars(branch)
   ) {
     throw new Error(`Invalid GitHub branch name: ${branch}`);
   }
@@ -167,8 +175,11 @@ function headerValue(headers: Record<string, string>, name: string): string | un
 }
 
 function sleep(ms: number): Promise<void> {
+  if (typeof window === "undefined") {
+    return Promise.resolve();
+  }
   return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+    window.setTimeout(resolve, ms);
   });
 }
 

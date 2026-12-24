@@ -90,12 +90,20 @@ export function blobRepoPath(blobId: string): string {
   return `blobs/${blobId.slice(0, 2)}/${blobId}.enc`;
 }
 
+function hasControlChars(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 export function normalizeVaultPath(rawPath: string): string {
   const normalized = rawPath.replace(/\\/g, "/").replace(/^\/+/, "");
   if (normalized.length === 0) {
     throw new Error("Vault path cannot be empty");
   }
-  if (/[\x00-\x1f\x7f]/.test(normalized)) {
+  if (hasControlChars(normalized)) {
     throw new Error("Vault path cannot contain control characters");
   }
   const segments = normalized.split("/");

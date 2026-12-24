@@ -24,6 +24,14 @@ function assertValidGitHubName(name: string, label: string): string {
   return name;
 }
 
+function hasUnsafeRefChars(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return /[\s\\]/.test(text);
+}
+
 export function encodeGitRef(ref: string): string {
   const trimmed = ref.trim();
   if (
@@ -31,7 +39,7 @@ export function encodeGitRef(ref: string): string {
     trimmed.startsWith("/") ||
     trimmed.endsWith("/") ||
     trimmed.includes("@{") ||
-    /[\s\x00-\x1f\x7f\\]/.test(trimmed)
+    hasUnsafeRefChars(trimmed)
   ) {
     throw new Error("Invalid Git branch or commit ref");
   }
