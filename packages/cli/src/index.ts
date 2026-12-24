@@ -26,7 +26,11 @@ export async function promptMasked(promptText: string): Promise<string> {
     let total = 0;
     try {
       for await (const raw of process.stdin) {
-        const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+        const buf = Buffer.isBuffer(raw)
+          ? raw
+          : raw instanceof Uint8Array
+            ? Buffer.from(raw)
+            : Buffer.from(String(raw), "utf8");
         total += buf.length;
         if (total > MAX_STDIN_BYTES) {
           throw new Error("Passphrase input exceeds maximum length");
@@ -46,9 +50,13 @@ export async function promptMasked(promptText: string): Promise<string> {
 
   let muted = false;
   const mutedOutput = new Writable({
-    write(chunk, encoding, callback) {
+    write(chunk: unknown, encoding: BufferEncoding, callback: (error?: Error | null) => void) {
       if (!muted) {
-        process.stderr.write(chunk, encoding);
+        if (Buffer.isBuffer(chunk) || chunk instanceof Uint8Array) {
+          process.stderr.write(chunk);
+        } else {
+          process.stderr.write(String(chunk), encoding);
+        }
       }
       callback();
     }

@@ -15,7 +15,7 @@ export class BackupSettingTab extends PluginSettingTab {
     super(app, plugin);
   }
 
-  private buildDefinitions(onPinReset: () => void): SettingDefinitionItem[] {
+  override getSettingDefinitions(): SettingDefinitionItem[] {
     const configDir = this.app.vault.configDir;
     const pinnedDesc = (): string =>
       `Pinned to ${this.plugin.backupSettings.pinnedFormatSha256.slice(0, 16)}… to protect against unexpected resets or format substitution. Reset only if you intentionally recreated or switched the backup repository.`;
@@ -141,19 +141,18 @@ export class BackupSettingTab extends PluginSettingTab {
         desc: pinnedDesc(),
         visible: () => Boolean(this.plugin.backupSettings.pinnedFormatSha256),
         render: (setting: Setting) => {
-          setting.setDesc(pinnedDesc()).addButton((btn) => {
-            btn.setButtonText("Reset pin");
-            if (typeof btn.setDestructive === "function") {
-              btn.setDestructive();
-            }
-            btn.onClick(async () => {
-              this.plugin.backupSettings.pinnedFormatSha256 = "";
-              this.plugin.clearCachedKeys();
-              await this.plugin.saveSettings();
-              new Notice("Pinned vault format fingerprint cleared.");
-              onPinReset();
-            });
-          });
+          setting.setDesc(pinnedDesc()).addButton((btn) =>
+            btn
+              .setButtonText("Reset pin")
+              .setDestructive()
+              .onClick(async () => {
+                this.plugin.backupSettings.pinnedFormatSha256 = "";
+                this.plugin.clearCachedKeys();
+                await this.plugin.saveSettings();
+                new Notice("Pinned vault format fingerprint cleared.");
+                this.update();
+              })
+          );
         }
       },
       {
@@ -186,35 +185,5 @@ export class BackupSettingTab extends PluginSettingTab {
         }
       }
     ];
-  }
-
-  override getSettingDefinitions(): SettingDefinitionItem[] {
-    return this.buildDefinitions(() => {
-      this.update();
-    });
-  }
-
-  private renderLegacySettings(): void {
-    const { containerEl } = this;
-    containerEl.empty();
-
-    const defs = this.buildDefinitions(() => {
-      this.renderLegacySettings();
-    });
-
-    for (const item of defs) {
-      if (!("render" in item) || typeof item.render !== "function") continue;
-      const isVisible = typeof item.visible === "function" ? item.visible() : item.visible ?? true;
-      if (!isVisible) continue;
-      const setting = new Setting(containerEl).setName(item.name);
-      if (item.desc) {
-        setting.setDesc(item.desc);
-      }
-      item.render(setting, undefined as never);
-    }
-  }
-
-  override display(): void {
-    this.renderLegacySettings();
   }
 }
