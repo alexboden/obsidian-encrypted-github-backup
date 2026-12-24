@@ -98,7 +98,7 @@ export interface VaultKeys {
 }
 
 function getSubtle(): SubtleCrypto {
-  const subtle = globalThis.crypto?.subtle;
+  const subtle = crypto?.subtle;
   if (!subtle) {
     throw new Error("WebCrypto SubtleCrypto is not available in this environment");
   }
@@ -107,7 +107,7 @@ function getSubtle(): SubtleCrypto {
 
 function randomBytes(length: number): Uint8Array<ArrayBuffer> {
   const buf = new Uint8Array(new ArrayBuffer(length));
-  globalThis.crypto.getRandomValues(buf);
+  crypto.getRandomValues(buf);
   return buf;
 }
 
@@ -140,11 +140,8 @@ export function hexToBytes(hex: string): Uint8Array {
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {
-  if (typeof Buffer !== "undefined") {
-    return Buffer.from(bytes).toString("base64");
-  }
   let binary = "";
-  const chunkSize = 0x8000;
+  const chunkSize = 0x4000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
     const slice = bytes.subarray(i, i + chunkSize);
     binary += String.fromCharCode(...slice);
@@ -154,12 +151,6 @@ export function bytesToBase64(bytes: Uint8Array): string {
 
 export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   const clean = b64.replace(/\s+/g, "");
-  if (typeof Buffer !== "undefined") {
-    const buf = Buffer.from(clean, "base64");
-    const out = new Uint8Array(new ArrayBuffer(buf.length));
-    out.set(buf);
-    return out;
-  }
   const binary = atob(clean);
   const out = new Uint8Array(new ArrayBuffer(binary.length));
   for (let i = 0; i < binary.length; i++) {

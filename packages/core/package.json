@@ -3,10 +3,10 @@
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "types": "./src/index.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
+      "types": "./src/index.ts",
       "import": "./dist/index.js"
     }
   },
@@ -16,6 +16,6 @@
   },
   "dependencies": {
     "@noble/hashes": "^1.8.0",
-    "fflate": "^0.8.2"
+    "fflate": "^0.8.4"
   }
 }

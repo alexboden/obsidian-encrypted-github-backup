@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_IGNORE_PATTERNS,
   IntegrityError,
   InvalidPassphraseError,
   blobRepoPath,
@@ -11,6 +10,7 @@ import {
   decryptBlob,
   decryptFileBlobs,
   decryptManifest,
+  defaultIgnorePatterns,
   encryptBlob,
   encryptFileBlobs,
   encryptManifest,
@@ -236,7 +236,11 @@ describe("@oegb/core crypto & format", () => {
   });
 
   it("matches default ignore patterns accurately", () => {
-    const matcher = createIgnoreMatcher([...DEFAULT_IGNORE_PATTERNS, "*.tmp", "Private/"]);
+    const matcher = createIgnoreMatcher([
+      ...defaultIgnorePatterns(".obsidian"),
+      "*.tmp",
+      "Private/"
+    ]);
     expect(matcher.isIgnored(".obsidian/workspace.json")).toBe(true);
     expect(matcher.isIgnored(".obsidian/cache/foo.json")).toBe(true);
     expect(matcher.isIgnored(".trash/deleted.md")).toBe(true);

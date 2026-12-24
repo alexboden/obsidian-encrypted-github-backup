@@ -1,7 +1,7 @@
 {
   "id": "encrypted-github-backup",
   "name": "Encrypted GitHub Backup",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "minAppVersion": "1.4.0",
   "description": "Encrypt your vault locally and push snapshots directly to GitHub.",
   "author": "Alex Boden",

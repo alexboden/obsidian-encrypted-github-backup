@@ -1,25 +1,14 @@
-export function defaultIgnorePatterns(configDir = ".obsidian"): string[] {
-  const cleanDir = configDir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "") || ".obsidian";
+export function defaultIgnorePatterns(configDir: string): string[] {
+  const cleanDir = configDir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  const base = [".trash/**", ".git/**", ".DS_Store", "Thumbs.db"];
+  if (!cleanDir) return base;
   return [
     `${cleanDir}/workspace.json`,
     `${cleanDir}/workspace-mobile.json`,
     `${cleanDir}/cache/**`,
-    ".trash/**",
-    ".git/**",
-    ".DS_Store",
-    "Thumbs.db"
+    ...base
   ];
 }
-
-export const DEFAULT_IGNORE_PATTERNS = [
-  ".obsidian/workspace.json",
-  ".obsidian/workspace-mobile.json",
-  ".obsidian/cache/**",
-  ".trash/**",
-  ".git/**",
-  ".DS_Store",
-  "Thumbs.db"
-] as const;
 
 /**
  * Linear-time wildcard matcher for a single path segment (`*` and `?`), immune to ReDoS.
