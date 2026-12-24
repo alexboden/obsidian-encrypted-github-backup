@@ -3,6 +3,8 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import path from "node:path";
+import readline from "node:readline/promises";
+import { Writable } from "node:stream";
 import {
   blobRepoPath,
   createVaultZip,
@@ -14,11 +16,70 @@ import {
   zeroizeKeys,
   type VaultManifest
 } from "@oegb/core";
-import { promptMasked, runInteractiveSetup } from "./setup.js";
-
-export * from "./setup.js";
 
 const WINDOWS_RESERVED_NAME_REGEX = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
+export async function promptMasked(promptText: string): Promise<string> {
+  if (!process.stdin.isTTY) {
+    const MAX_STDIN_BYTES = 16 * 1024;
+    const chunks: Buffer[] = [];
+    let total = 0;
+    try {
+      for await (const raw of process.stdin) {
+        const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+        total += buf.length;
+        if (total > MAX_STDIN_BYTES) {
+          throw new Error("Passphrase input exceeds maximum length");
+        }
+        chunks.push(buf);
+      }
+      const joined = Buffer.concat(chunks);
+      try {
+        return joined.toString("utf8").split(/\r?\n/, 1)[0] ?? "";
+      } finally {
+        joined.fill(0);
+      }
+    } finally {
+      for (const c of chunks) c.fill(0);
+    }
+  }
+
+  let muted = false;
+  const mutedOutput = new Writable({
+    write(chunk, encoding, callback) {
+      if (!muted) {
+        process.stderr.write(chunk, encoding);
+      }
+      callback();
+    }
+  });
+
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: mutedOutput,
+    terminal: true,
+    historySize: 0
+  });
+
+  const onSignal = (sig: NodeJS.Signals) => {
+    rl.close();
+    process.stderr.write("\n");
+    process.kill(process.pid, sig);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+
+  try {
+    process.stderr.write(promptText);
+    muted = true;
+    return await rl.question("");
+  } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    rl.close();
+    process.stderr.write("\n");
+  }
+}
 
 function assertSafeRestoreSegment(relPath: string): void {
   if (process.platform !== "win32") return;
@@ -123,7 +184,6 @@ export async function restoreLocalRepo(
   const absOut = path.resolve(outDir);
 
   try {
-    // Reject symlinks or non-directories at outDir itself before creating/chmodding.
     try {
       const existingOut = await fs.lstat(absOut);
       if (existingOut.isSymbolicLink() || !existingOut.isDirectory()) {
@@ -300,7 +360,6 @@ async function resolvePassphrase(args: string[]): Promise<string> {
 
 function usage(): void {
   console.log(`Usage:
-  oegb setup [--repo <owner/repo>] [--branch main] [--out-dir .] [--force] [--rotate-key] [--non-interactive] [--clipboard]
   oegb verify --repo <path-to-cloned-repo> [--passphrase-file <path>]
   oegb restore --repo <path-to-cloned-repo> --out <output-dir> [--passphrase-file <path>]
   oegb restore-zip --repo <path-to-cloned-repo> --out <output.zip> [--passphrase-file <path>]
@@ -313,24 +372,6 @@ async function main(): Promise<void> {
   const [, , cmd, ...args] = process.argv;
   if (!cmd || cmd === "-h" || cmd === "--help") {
     usage();
-    return;
-  }
-
-  if (cmd === "setup") {
-    const passFile = parseFlag(args, "--passphrase-file");
-    const passphrase = passFile
-      ? (await fs.readFile(passFile, "utf8")).replace(/\r?\n$/, "")
-      : process.env.VAULT_PASSPHRASE;
-    await runInteractiveSetup({
-      outDir: parseFlag(args, "--out-dir") ?? process.cwd(),
-      repo: parseFlag(args, "--repo"),
-      branch: parseFlag(args, "--branch"),
-      passphrase,
-      force: args.includes("--force"),
-      rotateKey: args.includes("--rotate-key"),
-      nonInteractive: args.includes("--non-interactive"),
-      clipboard: args.includes("--clipboard")
-    });
     return;
   }
 

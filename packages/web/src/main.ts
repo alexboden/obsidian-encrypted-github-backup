@@ -12,13 +12,10 @@ import {
   createDirectoryRepoSource,
   createPrivateGitHubSource,
   createPublicGitHubSource,
-  createServerRepoSource,
   createZipRepoSource,
   fetchBlobChunks,
   listGitHubCommits,
-  listServerCommits,
   parseGitHubInput,
-  probeLocalServer,
   type CommitSummary,
   type RepoSource
 } from "./sources.js";
@@ -26,13 +23,9 @@ import {
 const decoder = new TextDecoder();
 const appEl = document.getElementById("app")!;
 
-type Mode = "server" | "github" | "local";
+type Mode = "github" | "local";
 
-let serverAvailable = false;
-let userInteracted = false;
 let mode: Mode = "github";
-let serverRefInput = "HEAD";
-let serverCommits: CommitSummary[] = [];
 let githubInput = "";
 let refInput = "main";
 let commits: CommitSummary[] = [];
@@ -62,7 +55,6 @@ function triggerDownload(bytes: Uint8Array, filename: string): void {
   const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength));
   copy.set(bytes);
   const blob = new Blob([copy], { type: "application/zip" });
-  // Blob synchronously copies bytes; zeroize JS buffer immediately.
   copy.fill(0);
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -132,7 +124,6 @@ function updateCommitSelectInPlace(
 
 async function handleDecryptAndDownload(params: {
   passphrase: string;
-  serverToken: string;
   githubToken: string;
 }): Promise<void> {
   if (busy) return;
@@ -148,12 +139,7 @@ async function handleDecryptAndDownload(params: {
 
   try {
     let source: RepoSource;
-    if (mode === "server") {
-      if (!params.serverToken) {
-        throw new Error("Enter the server API token");
-      }
-      source = await createServerRepoSource(params.serverToken, serverRefInput);
-    } else if (mode === "github") {
+    if (mode === "github") {
       const parsed = parseGitHubInput(githubInput);
       const ref = refInput.trim() || parsed.ref || "main";
       if (params.githubToken) {
@@ -210,7 +196,6 @@ async function handleDecryptAndDownload(params: {
       }
     });
 
-    // Wait for ALL workers to settle before zeroizing buffers so no in-flight worker leaks plaintext.
     const settled = await Promise.allSettled(workers);
     const firstFailure = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
     if (firstFailure) {
@@ -219,7 +204,6 @@ async function handleDecryptAndDownload(params: {
 
     setProgress("Building ZIP…");
     zipBytes = createVaultZip(outFiles);
-    // Wipe decrypted file buffers immediately once ZIP is built.
     for (const buf of decryptedBuffers) {
       buf.fill(0);
     }
@@ -257,37 +241,14 @@ function render(): void {
         <p class="subtitle">Decrypt and download your encrypted Obsidian backup as a .zip.</p>
 
         <div class="tabs">
-          ${
-            serverAvailable
-              ? `<button type="button" class="tab ${mode === "server" ? "active" : ""}" id="tab-server" ${busy ? "disabled" : ""}>This Server</button>`
-              : ""
-          }
           <button type="button" class="tab ${mode === "github" ? "active" : ""}" id="tab-github" ${busy ? "disabled" : ""}>GitHub Repo</button>
           <button type="button" class="tab ${mode === "local" ? "active" : ""}" id="tab-local" ${busy ? "disabled" : ""}>Local ZIP / Folder</button>
         </div>
 
         <form id="decrypt-form">
           ${
-            mode === "server"
+            mode === "github"
               ? `
-            <div class="field">
-              <label for="server-token-input">Server API token</label>
-              <input id="server-token-input" type="password" placeholder="API_TOKEN from setup" autocomplete="off" ${busy ? "disabled" : ""} required />
-            </div>
-
-            <details class="advanced" ${serverCommits.length > 0 ? "open" : ""}>
-              <summary>Snapshot history (optional)</summary>
-              <div class="field">
-                <div class="row">
-                  <input id="server-ref-input" type="text" value="${escapeHtml(serverRefInput)}" placeholder="HEAD" autocomplete="off" spellcheck="false" ${busy ? "disabled" : ""} />
-                  <button type="button" id="load-server-commits-btn" ${busy ? "disabled" : ""}>History</button>
-                </div>
-              </div>
-              <div id="server-commits-slot"></div>
-            </details>
-          `
-              : mode === "github"
-                ? `
             <div class="field">
               <label for="repo-input">Repository URL or owner/repo</label>
               <input id="repo-input" type="text" placeholder="https://github.com/user/vault-backup" value="${escapeHtml(githubInput)}" autocomplete="off" spellcheck="false" ${busy ? "disabled" : ""} required />
@@ -309,7 +270,7 @@ function render(): void {
               </div>
             </details>
           `
-                : `
+              : `
             <div class="field">
               <label>Choose backup archive or cloned directory</label>
               <div class="file-buttons">
@@ -345,18 +306,6 @@ function render(): void {
     </div>
   `;
 
-  if (mode === "server" && serverCommits.length > 0) {
-    updateCommitSelectInPlace(
-      "server-commits-slot",
-      "server-commit-select",
-      "server-ref-input",
-      serverCommits,
-      serverRefInput,
-      (sha) => {
-        serverRefInput = sha;
-      }
-    );
-  }
   if (mode === "github" && commits.length > 0) {
     updateCommitSelectInPlace(
       "github-commits-slot",
@@ -372,7 +321,6 @@ function render(): void {
 
   const switchTab = (next: Mode) => {
     if (busy) return;
-    userInteracted = true;
     historySeq += 1;
     mode = next;
     errorMessage = null;
@@ -380,58 +328,10 @@ function render(): void {
     render();
   };
 
-  document.getElementById("tab-server")?.addEventListener("click", () => switchTab("server"));
   document.getElementById("tab-github")?.addEventListener("click", () => switchTab("github"));
   document.getElementById("tab-local")?.addEventListener("click", () => switchTab("local"));
 
   const form = document.getElementById("decrypt-form") as HTMLFormElement | null;
-  form?.addEventListener("input", () => {
-    userInteracted = true;
-  });
-
-  const serverRefEl = document.getElementById("server-ref-input") as HTMLInputElement | null;
-  serverRefEl?.addEventListener("input", () => {
-    serverRefInput = serverRefEl.value;
-  });
-
-  const loadServerBtn = document.getElementById("load-server-commits-btn") as HTMLButtonElement | null;
-  loadServerBtn?.addEventListener("click", async () => {
-    if (busy) return;
-    userInteracted = true;
-    const reqSeq = ++historySeq;
-    errorMessage = null;
-    updateMessagesInPlace();
-    loadServerBtn.disabled = true;
-    try {
-      const tokenEl = document.getElementById("server-token-input") as HTMLInputElement | null;
-      const apiToken = tokenEl?.value.trim() ?? "";
-      if (!apiToken) throw new Error("Enter the server API token first");
-      const fetched = await listServerCommits(apiToken);
-      if (reqSeq !== historySeq || mode !== "server") return;
-      serverCommits = fetched;
-      if (serverCommits[0]) {
-        serverRefInput = serverCommits[0].sha;
-        if (serverRefEl) serverRefEl.value = serverRefInput;
-      }
-      // Update commit dropdown in-place without wiping token/passphrase inputs.
-      updateCommitSelectInPlace(
-        "server-commits-slot",
-        "server-commit-select",
-        "server-ref-input",
-        serverCommits,
-        serverRefInput,
-        (sha) => {
-          serverRefInput = sha;
-        }
-      );
-    } catch (err) {
-      if (reqSeq !== historySeq) return;
-      errorMessage = err instanceof Error ? err.message : String(err);
-      updateMessagesInPlace();
-    } finally {
-      loadServerBtn.disabled = busy;
-    }
-  });
 
   const repoEl = document.getElementById("repo-input") as HTMLInputElement | null;
   repoEl?.addEventListener("input", () => {
@@ -446,7 +346,6 @@ function render(): void {
   const loadGhBtn = document.getElementById("load-commits-btn") as HTMLButtonElement | null;
   loadGhBtn?.addEventListener("click", async () => {
     if (busy) return;
-    userInteracted = true;
     const reqSeq = ++historySeq;
     errorMessage = null;
     updateMessagesInPlace();
@@ -467,7 +366,6 @@ function render(): void {
         refInput = commits[0].sha;
         if (refEl) refEl.value = refInput;
       }
-      // Update commit dropdown in-place without wiping PAT/passphrase inputs.
       updateCommitSelectInPlace(
         "github-commits-slot",
         "commit-select",
@@ -490,7 +388,6 @@ function render(): void {
   const zipInput = document.getElementById("zip-input") as HTMLInputElement | null;
   zipInput?.addEventListener("change", async () => {
     if (busy) return;
-    userInteracted = true;
     const file = zipInput.files?.[0];
     if (!file) return;
     try {
@@ -505,7 +402,6 @@ function render(): void {
   const dirInput = document.getElementById("dir-input") as HTMLInputElement | null;
   dirInput?.addEventListener("change", async () => {
     if (busy) return;
-    userInteracted = true;
     if (!dirInput.files || dirInput.files.length === 0) return;
     try {
       localSource = await createDirectoryRepoSource(dirInput.files);
@@ -519,48 +415,17 @@ function render(): void {
   form?.addEventListener("submit", (e) => {
     e.preventDefault();
     if (busy) return;
-    userInteracted = true;
     const passEl = document.getElementById("pass-input") as HTMLInputElement;
-    const serverTokEl = document.getElementById("server-token-input") as HTMLInputElement | null;
     const patEl = document.getElementById("pat-input") as HTMLInputElement | null;
 
     const passphrase = passEl.value;
-    const serverToken = serverTokEl?.value.trim() ?? "";
     const githubToken = patEl?.value.trim() ?? "";
 
     passEl.value = "";
-    if (serverTokEl) serverTokEl.value = "";
     if (patEl) patEl.value = "";
 
-    void handleDecryptAndDownload({ passphrase, serverToken, githubToken });
+    void handleDecryptAndDownload({ passphrase, githubToken });
   });
 }
 
 render();
-void probeLocalServer().then((status) => {
-  if (status.available && !busy) {
-    serverAvailable = true;
-    if (!userInteracted) {
-      mode = "server";
-      render();
-    } else {
-      // Only show the tab without clobbering user's active inputs.
-      const tabs = document.querySelector(".tabs");
-      if (tabs && !document.getElementById("tab-server")) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "tab";
-        btn.id = "tab-server";
-        btn.textContent = "This Server";
-        btn.addEventListener("click", () => {
-          if (busy) return;
-          mode = "server";
-          errorMessage = null;
-          statusMessage = null;
-          render();
-        });
-        tabs.prepend(btn);
-      }
-    }
-  }
-});

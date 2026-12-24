@@ -218,7 +218,6 @@ function makeFiles(records: Record<string, { content: string; mtime: number }>):
 function baseSettings(overrides: Partial<PluginSettings> = {}): PluginSettings {
   return {
     ...DEFAULT_SETTINGS,
-    backendMode: "github",
     githubRepo: "alice/vault-backup",
     githubBranch: "main",
     githubToken: "test-github-pat",

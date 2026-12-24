@@ -50,7 +50,6 @@ export function parseGitHubInput(raw: string): ParsedGitHubRepo {
     throw new Error("Enter a GitHub repository URL or owner/repo");
   }
 
-  // Shorthand: owner/repo or owner/repo@ref
   const shortMatch = trimmed.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?(?:@([^\s]+))?$/);
   if (shortMatch) {
     return {
@@ -102,7 +101,7 @@ export async function listGitHubCommits(
   }
   const params = new URLSearchParams({ per_page: "25" });
   if (ref && ref.trim()) {
-    encodeGitRef(ref); // validate
+    encodeGitRef(ref);
     params.set("sha", ref.trim());
   }
   const res = await fetch(
@@ -133,72 +132,10 @@ export function createPublicGitHubSource(owner: string, repo: string, ref: strin
       if (!res.ok) {
         if (res.status === 404 && repoPath === "format.json") {
           throw new Error(
-            "Repository or format.json not found (HTTP 404). If the repo is private, use 'This Server', add a read-only GitHub token, or upload a local ZIP."
+            "Repository or format.json not found (HTTP 404). If the repo is private, add a read-only GitHub token under options or upload a local ZIP."
           );
         }
         throw new Error(`Failed to fetch ${repoPath} (HTTP ${res.status})`);
-      }
-      return new Uint8Array(await res.arrayBuffer());
-    }
-  };
-}
-
-export async function probeLocalServer(): Promise<{ available: boolean; initialized: boolean }> {
-  try {
-    const res = await fetch("./api/v1/health", { cache: "no-store" });
-    if (!res.ok && res.status !== 503) return { available: false, initialized: false };
-    const data = (await res.json()) as { ok?: unknown; initialized?: unknown };
-    if (typeof data.ok !== "boolean" || typeof data.initialized !== "boolean") {
-      return { available: false, initialized: false };
-    }
-    return { available: true, initialized: data.initialized };
-  } catch {
-    return { available: false, initialized: false };
-  }
-}
-
-export async function listServerCommits(apiToken: string, limit = 25): Promise<CommitSummary[]> {
-  const res = await fetch(`./api/v1/repo/commits?limit=${limit}`, {
-    headers: { Authorization: `Bearer ${apiToken}` },
-    cache: "no-store"
-  });
-  if (res.status === 401) {
-    throw new Error("Invalid API token (HTTP 401)");
-  }
-  if (!res.ok) {
-    throw new Error(`Could not load server commits (HTTP ${res.status})`);
-  }
-  return (await res.json()) as CommitSummary[];
-}
-
-export async function createServerRepoSource(apiToken: string, ref?: string): Promise<RepoSource> {
-  let resolvedRef = ref?.trim() || "HEAD";
-  if (resolvedRef === "HEAD") {
-    // Pin HEAD to the latest commit SHA so concurrent backups cannot prune blobs mid-download.
-    const latest = await listServerCommits(apiToken, 1);
-    if (latest[0]?.sha) {
-      resolvedRef = latest[0].sha;
-    }
-  }
-
-  const label =
-    resolvedRef && resolvedRef !== "HEAD" ? `server@${resolvedRef.slice(0, 10)}` : "server@latest";
-  return {
-    label,
-    async readFile(repoPath: string): Promise<Uint8Array> {
-      const params = new URLSearchParams({ path: repoPath });
-      if (resolvedRef && resolvedRef !== "HEAD") {
-        params.set("ref", resolvedRef);
-      }
-      const res = await fetch(`./api/v1/repo/file?${params.toString()}`, {
-        headers: { Authorization: `Bearer ${apiToken}` },
-        cache: "no-store"
-      });
-      if (res.status === 401) {
-        throw new Error("Invalid API token (HTTP 401)");
-      }
-      if (!res.ok) {
-        throw new Error(`Failed to fetch ${repoPath} from server (HTTP ${res.status})`);
       }
       return new Uint8Array(await res.arrayBuffer());
     }
@@ -327,7 +264,6 @@ export async function fetchBlobChunks(
   source: RepoSource,
   blobIds: readonly string[]
 ): Promise<Uint8Array[]> {
-  // Fetch chunks sequentially per file worker (file-level concurrency is already bounded to 6).
   const chunks: Uint8Array[] = [];
   for (const id of blobIds) {
     chunks.push(await source.readFile(blobRepoPath(id)));

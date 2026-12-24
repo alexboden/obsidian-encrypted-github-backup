@@ -49,11 +49,8 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
 
   async loadSettings(): Promise<void> {
     const saved = (await this.loadData()) as Partial<PluginSettings> | null;
-    const inferredMode =
-      saved && saved.backendMode === undefined && saved.serverUrl ? "server" : DEFAULT_SETTINGS.backendMode;
     this.backupSettings = {
       ...DEFAULT_SETTINGS,
-      backendMode: inferredMode,
       ignorePatterns: defaultIgnorePatterns(this.app.vault.configDir).join("\n"),
       ...(saved ?? {})
     };
@@ -90,21 +87,14 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
       return;
     }
 
-    const isGithubMode = this.backupSettings.backendMode === "github";
-    const missingRequired = isGithubMode
-      ? !this.backupSettings.githubRepo ||
-        !this.backupSettings.githubToken ||
-        !this.backupSettings.passphrase
-      : !this.backupSettings.serverUrl ||
-        !this.backupSettings.apiToken ||
-        !this.backupSettings.passphrase;
-
-    if (missingRequired) {
+    if (
+      !this.backupSettings.githubRepo ||
+      !this.backupSettings.githubToken ||
+      !this.backupSettings.passphrase
+    ) {
       if (interactive) {
         new Notice(
-          isGithubMode
-            ? "Configure GitHub repository, personal access token, and passphrase in Encrypted GitHub Backup settings."
-            : "Configure server URL, API token, and passphrase in Encrypted GitHub Backup settings."
+          "Configure GitHub repository, personal access token, and passphrase in Encrypted GitHub Backup settings."
         );
       }
       return;
@@ -113,11 +103,8 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
     this.backingUp = true;
     const settingsSnapshot = { ...this.backupSettings };
     const sameTarget = (): boolean =>
-      this.backupSettings.backendMode === settingsSnapshot.backendMode &&
-      (settingsSnapshot.backendMode === "github"
-        ? this.backupSettings.githubRepo === settingsSnapshot.githubRepo &&
-          this.backupSettings.githubBranch === settingsSnapshot.githubBranch
-        : this.backupSettings.serverUrl === settingsSnapshot.serverUrl);
+      this.backupSettings.githubRepo === settingsSnapshot.githubRepo &&
+      this.backupSettings.githubBranch === settingsSnapshot.githubBranch;
 
     try {
       const result = await executeBackup({

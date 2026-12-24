@@ -5,16 +5,15 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  bytesToBase64,
-  computeSnapshotTag,
+  blobRepoPath,
   createNewVault,
   encryptFileBlobs,
   encryptManifest,
   planFileEntry,
   readRepoZip,
+  zeroizeKeys,
   type VaultManifest
 } from "@oegb/core";
-import { createBackupServer, type BackupServer } from "@oegb/server";
 import { restoreLocalRepo, restoreLocalRepoToZip, verifyLocalRepo } from "../src/index.js";
 
 const execFileAsync = promisify(execFile);
@@ -23,7 +22,6 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 
 const tempDirs: string[] = [];
-const runningServers: BackupServer[] = [];
 
 async function makeTempDir(prefix: string): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -32,99 +30,67 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 afterEach(async () => {
-  while (runningServers.length > 0) {
-    await runningServers.pop()!.stop();
-  }
   while (tempDirs.length > 0) {
     await fs.rm(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
 
-describe("End-to-end backup, git push, clone, verify, and restore", () => {
-  it("backs up plaintext files through server to bare git remote and restores byte-for-byte via CLI", async () => {
+describe("End-to-end encrypted Git repo clone, verify, and restore", () => {
+  it("encrypts plaintext files into a Git repository and restores byte-for-byte via CLI", async () => {
     const bareRemote = await makeTempDir("oegb-e2e-remote-");
     await execFileAsync("git", ["init", "--bare", "-b", "main", bareRemote]);
 
-    const dataDir = await makeTempDir("oegb-e2e-data-");
-    const token = "e2e-token";
+    const workDir = await makeTempDir("oegb-e2e-work-");
+    await execFileAsync("git", ["init", "-b", "main", workDir]);
+    await execFileAsync("git", ["-C", workDir, "config", "user.name", "Vault Backup"]);
+    await execFileAsync("git", ["-C", workDir, "config", "user.email", "backup@localhost"]);
+    await execFileAsync("git", ["-C", workDir, "remote", "add", "origin", bareRemote]);
+
     const passphrase = "e2e-strong-passphrase";
-
-    const app = await createBackupServer({
-      host: "127.0.0.1",
-      port: 0,
-      dataDir,
-      apiToken: token,
-      gitRemoteUrl: bareRemote,
-      gitBranch: "main",
-      gitAuthorName: "Vault Backup",
-      gitAuthorEmail: "backup@localhost",
-      maxBlobBytes: 10 * 1024 * 1024,
-      maxSessionBytes: 100 * 1024 * 1024,
-      maxConcurrentSessions: 8,
-      sessionTtlMs: 60_000
-    });
-    runningServers.push(app);
-    const { port } = await app.start();
-    const baseUrl = `http://127.0.0.1:${port}`;
-
     const vaultFiles = new Map<string, Uint8Array>([
       ["Welcome.md", enc.encode("# Welcome\nLink to [[Projects/Plan]]")],
-      ["Projects/Plan.md", enc.encode("Step 1: Encrypt\nStep 2: Push to Git")],
+      ["Projects/Plan.md", enc.encode("Step 1: Encrypt\nStep 2: Push to GitHub")],
       ["Assets/pixel.bin", new Uint8Array([0, 1, 2, 3, 250, 251, 252, 253, 254, 255])]
     ]);
 
     const { format, keys } = await createNewVault(passphrase, { kdf: FAST_KDF });
-    const entries = [];
-    for (const [p, data] of vaultFiles) {
-      entries.push(await planFileEntry(keys, p, data, 1700000000000));
-    }
-
-    const manifest: VaultManifest = {
-      version: 1,
-      createdAt: "2026-12-13T15:00:00.000Z",
-      vaultName: "E2EVault",
-      files: entries
-    };
-
-    const snapshotTag = await computeSnapshotTag(keys, manifest);
-    const requiredBlobIds = entries.flatMap((e) => e.blobs);
-
-    const planRes = await fetch(`${baseUrl}/api/v1/backups/plan`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ snapshotTag, requiredBlobIds })
-    });
-    const plan = (await planRes.json()) as {
-      status: "needs_upload";
-      sessionId: string;
-      missingBlobIds: string[];
-    };
-    expect(plan.status).toBe("needs_upload");
-
-    for (const entry of entries) {
-      const blobs = await encryptFileBlobs(keys, entry, vaultFiles.get(entry.path)!);
-      for (const blob of blobs) {
-        const res = await fetch(`${baseUrl}/api/v1/backups/${plan.sessionId}/blobs/${blob.blobId}`, {
-          method: "PUT",
-          headers: { Authorization: `Bearer ${token}` },
-          body: blob.bytes
-        });
-        expect(res.status).toBe(204);
+    try {
+      const entries = [];
+      for (const [p, data] of vaultFiles) {
+        entries.push(await planFileEntry(keys, p, data, 1700000000000));
       }
+
+      const manifest: VaultManifest = {
+        version: 1,
+        createdAt: "2026-12-13T15:00:00.000Z",
+        vaultName: "E2EVault",
+        files: entries
+      };
+
+      await fs.writeFile(
+        path.join(workDir, "format.json"),
+        `${JSON.stringify(format, null, 2)}\n`,
+        "utf8"
+      );
+
+      for (const entry of entries) {
+        const blobs = await encryptFileBlobs(keys, entry, vaultFiles.get(entry.path)!);
+        for (const blob of blobs) {
+          const outPath = path.join(workDir, blobRepoPath(blob.blobId));
+          await fs.mkdir(path.dirname(outPath), { recursive: true });
+          await fs.writeFile(outPath, blob.bytes);
+        }
+      }
+
+      const manifestEnc = await encryptManifest(keys, manifest);
+      await fs.writeFile(path.join(workDir, "manifest.enc"), manifestEnc);
+    } finally {
+      zeroizeKeys(keys);
     }
 
-    const manifestEnc = await encryptManifest(keys, manifest);
-    const commitRes = await fetch(`${baseUrl}/api/v1/backups/${plan.sessionId}/commit`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        snapshotTag,
-        activeBlobIds: requiredBlobIds,
-        manifestBase64: bytesToBase64(manifestEnc),
-        format
-      })
-    });
-    expect(commitRes.status).toBe(200);
+    await execFileAsync("git", ["-C", workDir, "add", "."]);
+    await execFileAsync("git", ["-C", workDir, "commit", "-m", "Backup snapshot"]);
+    await execFileAsync("git", ["-C", workDir, "push", "-u", "origin", "main"]);
 
     // Independently clone bare remote as a disaster-recovery simulation
     const clonedDir = await makeTempDir("oegb-e2e-clone-");
