@@ -33,7 +33,7 @@ Create a new empty repository on GitHub (private or public, e.g. `your-user/vaul
 ## Restoring a Backup
 
 ### In the browser
-Open the hosted minimal decryptor at **[alexboden.github.io/obsidian-encrypted-github-backup](https://alexboden.github.io/obsidian-encrypted-github-backup/)** (decryption and integrity verification run 100% locally in your browser):
+Open the hosted minimal decryptor at **[obsidian-backup.alexboden.ca](https://obsidian-backup.alexboden.ca)** (decryption and integrity verification run 100% locally in your browser):
 - **GitHub Repo:** Enter `owner/repo` (plus an optional read-only GitHub PAT for private repos) and your Vault Passphrase → **Decrypt & Download Vault (.zip)**.
 - **Local ZIP / Folder:** Select a GitHub "Download ZIP" or cloned folder for completely offline browser recovery.
 
