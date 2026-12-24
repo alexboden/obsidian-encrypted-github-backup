@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      name="description"
+      content="Set up the Encrypted GitHub Backup plugin for Obsidian on desktop and mobile—no server required."
+    />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'none'; object-src 'none'; base-uri 'none'"
+    />
+    <title>Setup — Encrypted GitHub Backup</title>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=STIX+Two+Text:ital,wght@0,400;0,600;0,700;1,400&display=swap"
+    />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main>
+      <nav class="site-nav" aria-label="Pages">
+        <a href="../">Extract</a>
+        <a href="./" class="active" aria-current="page">Setup</a>
+      </nav>
+
+      <section class="decryptor setup-header" aria-labelledby="page-title">
+        <header>
+          <h1 id="page-title">Plugin Setup</h1>
+          <p class="subtitle">
+            Encrypt your Obsidian vault locally and push snapshots directly to GitHub—no server required.
+          </p>
+        </header>
+      </section>
+
+      <article class="context setup-content">
+        <h2>1. Create a backup repository</h2>
+        <p>
+          Create a new empty repository on GitHub (private or public), such as
+          <code>your-username/vault-backup</code>. Because every note, attachment, and filename is
+          encrypted before upload, GitHub only ever stores <code>format.json</code>, an encrypted
+          manifest, and opaque ciphertext blobs.
+        </p>
+
+        <h2>2. Create a fine-grained GitHub token</h2>
+        <ol>
+          <li>
+            Open
+            <a href="https://github.com/settings/personal-access-tokens/new" rel="noopener noreferrer"
+              >GitHub → Fine-grained personal access tokens</a
+            >.
+          </li>
+          <li>
+            Under <em>Repository access</em>, choose <strong>Only select repositories</strong> and
+            pick your backup repository.
+          </li>
+          <li>
+            Under <em>Repository permissions</em>, set <strong>Contents</strong> to
+            <strong>Read and write</strong> and leave all other permissions off.
+          </li>
+          <li>Generate and copy the token (<code>github_pat_…</code>).</li>
+        </ol>
+
+        <h2>3. Install the Obsidian plugin</h2>
+        <p>The plugin works on both desktop and mobile (<code>isDesktopOnly: false</code>):</p>
+        <ul>
+          <li>
+            <strong>Community plugins:</strong> Open
+            <em>Settings → Community plugins → Browse</em> and search for
+            <strong>Encrypted GitHub Backup</strong>.
+          </li>
+          <li>
+            <strong>BRAT (beta / auto-updates):</strong> Install
+            <a href="https://github.com/TfTHacker/obsidian42-brat" rel="noopener noreferrer">BRAT</a
+            >, select <em>Add Beta plugin</em>, and enter
+            <code>alexboden/obsidian-encrypted-github-backup</code>.
+          </li>
+          <li>
+            <strong>Manual install:</strong> Download <code>manifest.json</code>,
+            <code>main.js</code>, and <code>styles.css</code> from
+            <a
+              href="https://github.com/alexboden/obsidian-encrypted-github-backup/releases/latest"
+              rel="noopener noreferrer"
+              >GitHub Releases</a
+            >
+            into your vault's plugin folder.
+          </li>
+        </ul>
+
+        <h2>4. Configure and run your first backup</h2>
+        <ol>
+          <li>Open <em>Settings → Encrypted GitHub Backup</em> in Obsidian.</li>
+          <li>
+            Enter your <strong>GitHub repository</strong> (<code>owner/repo</code>),
+            <strong>GitHub branch</strong> (<code>main</code>), and
+            <strong>GitHub personal access token</strong>.
+          </li>
+          <li>
+            Choose a strong <strong>Vault passphrase</strong> and save it in a password manager, as
+            <strong>it cannot be recovered if lost</strong>.
+          </li>
+          <li>
+            Click <strong>Test connection</strong> to verify repository access, then click
+            <strong>Back up now</strong> (or use the upload-cloud ribbon icon).
+          </li>
+        </ol>
+
+        <h2>Restoring your vault</h2>
+        <p>
+          To decrypt and download a snapshot in your browser, use the
+          <a href="../">Extract page</a>. For very large vaults or offline terminal recovery, clone
+          your backup repository and use the CLI:
+        </p>
+        <pre class="code-block"><code>git clone https://github.com/your-username/vault-backup.git /tmp/vault-backup
+npm install
+npm run build -w @oegb/core &amp;&amp; npm run build -w @oegb/cli
+node packages/cli/dist/index.js verify --repo /tmp/vault-backup
+node packages/cli/dist/index.js restore --repo /tmp/vault-backup --out ./restored-vault</code></pre>
+        <p>
+          Full source code and technical details are available on
+          <a
+            href="https://github.com/alexboden/obsidian-encrypted-github-backup"
+            rel="noopener noreferrer"
+            >GitHub</a
+          >.
+        </p>
+      </article>
+    </main>
+  </body>
+</html>

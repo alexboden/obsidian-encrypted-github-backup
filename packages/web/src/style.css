@@ -49,8 +49,57 @@ main {
   margin: 0 auto;
 }
 
+.site-nav {
+  display: flex;
+  justify-content: center;
+  gap: 1.75rem;
+  margin-bottom: 1.5rem;
+  padding-bottom: 0.65rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.site-nav a {
+  position: relative;
+  padding: 0.2rem 0.15rem;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 0.95rem;
+  font-weight: 600;
+  transition: color 0.14s ease;
+}
+
+.site-nav a:hover {
+  color: var(--accent);
+}
+
+.site-nav a.active {
+  color: var(--accent);
+}
+
+.site-nav a.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -0.7rem;
+  height: 2px;
+  background: var(--accent);
+}
+
 .decryptor {
   padding: 1rem 0 3.25rem;
+}
+
+.setup-header {
+  padding-bottom: 1.5rem;
+}
+
+.setup-header header {
+  margin-bottom: 0;
+}
+
+.setup-content {
+  padding-top: 2rem;
 }
 
 header {
@@ -352,8 +401,25 @@ button.primary:hover:not(:disabled) {
   border-radius: 2px;
 }
 
+.code-block {
+  margin: 1rem 0 1.25rem;
+  padding: 0.95rem 1.1rem;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--soft);
+  line-height: 1.5;
+}
+
+.code-block code {
+  background: transparent;
+  padding: 0;
+  font-size: 0.78rem;
+}
+
 .context p:last-child,
-.context ol:last-child {
+.context ol:last-child,
+.context ul:last-child {
   margin-bottom: 0;
 }
 
