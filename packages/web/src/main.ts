@@ -235,14 +235,19 @@ async function handleDecryptAndDownload(params: {
 
 function render(): void {
   appEl.innerHTML = `
-    <div class="wrap">
-      <div class="card">
-        <h1>Vault Decryptor</h1>
-        <p class="subtitle">Decrypt and download your encrypted Obsidian backup as a .zip.</p>
+    <main>
+      <section class="decryptor" aria-labelledby="page-title">
+        <header>
+          <h1 id="page-title">Vault Decryptor</h1>
+          <p class="subtitle">Decrypt and download your encrypted Obsidian backup as a .zip.</p>
+        </header>
 
-        <div class="tabs">
-          <button type="button" class="tab ${mode === "github" ? "active" : ""}" id="tab-github" ${busy ? "disabled" : ""}>GitHub Repo</button>
-          <button type="button" class="tab ${mode === "local" ? "active" : ""}" id="tab-local" ${busy ? "disabled" : ""}>Local ZIP / Folder</button>
+        <div class="field">
+          <span class="label">Backup source</span>
+          <div class="tabs" role="tablist" aria-label="Backup source">
+            <button type="button" class="tab ${mode === "github" ? "active" : ""}" id="tab-github" role="tab" aria-selected="${mode === "github" ? "true" : "false"}" ${busy ? "disabled" : ""}>GitHub Repo</button>
+            <button type="button" class="tab ${mode === "local" ? "active" : ""}" id="tab-local" role="tab" aria-selected="${mode === "local" ? "true" : "false"}" ${busy ? "disabled" : ""}>Local ZIP / Folder</button>
+          </div>
         </div>
 
         <form id="decrypt-form">
@@ -255,7 +260,7 @@ function render(): void {
             </div>
 
             <details class="advanced" ${commits.length > 0 ? "open" : ""}>
-              <summary>Branch, commit, or private repo</summary>
+              <summary>Branch, commit history, or private repository</summary>
               <div class="field">
                 <label for="ref-input">Branch or commit SHA</label>
                 <div class="row">
@@ -272,7 +277,7 @@ function render(): void {
           `
               : `
             <div class="field">
-              <label>Choose backup archive or cloned directory</label>
+              <span class="label">Backup archive or cloned folder</span>
               <div class="file-buttons">
                 <label>
                   Select .zip
@@ -283,14 +288,14 @@ function render(): void {
                   <input id="dir-input" type="file" webkitdirectory directory multiple ${busy ? "disabled" : ""} />
                 </label>
               </div>
-              ${localSource ? `<div class="picked-label">${escapeHtml(localSource.label)}</div>` : ""}
+              ${localSource ? `<div class="picked-label">Selected: ${escapeHtml(localSource.label)}</div>` : ""}
             </div>
           `
           }
 
           <div class="field">
             <label for="pass-input">Vault passphrase</label>
-            <input id="pass-input" type="password" placeholder="Enter vault passphrase" autocomplete="off" ${busy ? "disabled" : ""} required />
+            <input id="pass-input" type="password" placeholder="Enter your vault passphrase" autocomplete="off" ${busy ? "disabled" : ""} required />
           </div>
 
           <button type="submit" class="primary" id="submit-btn" ${busy ? "disabled" : ""}>
@@ -301,9 +306,26 @@ function render(): void {
           <div class="error" id="error-msg" role="alert" ${errorMessage ? "" : "hidden"}>${escapeHtml(errorMessage ?? "")}</div>
         </form>
 
-        <p class="footnote">Decryption and integrity verification run locally in your browser. Passphrases and tokens are cleared immediately after download.</p>
-      </div>
-    </div>
+        <p class="disclaimer">Decryption and integrity verification run locally in your browser. Passphrases and tokens are cleared immediately after download.</p>
+      </section>
+
+      <article class="context">
+        <h2>How decryption works</h2>
+        <p>Your vault is encrypted before it ever reaches GitHub, so the repository only contains <code>format.json</code>, an encrypted file manifest, and opaque ciphertext blobs. Nothing is sent to a backend server when you restore here.</p>
+        <div class="formula" aria-label="Decryption pipeline: Passphrase through Argon2id, HKDF-SHA256, and AES-256-GCM to vault zip">
+          <span>Passphrase</span>
+          <span class="arrow" aria-hidden="true">→</span>
+          <span>Argon2id</span>
+          <span class="arrow" aria-hidden="true">→</span>
+          <span>HKDF-SHA256</span>
+          <span class="arrow" aria-hidden="true">→</span>
+          <span>AES-256-GCM</span>
+          <span class="arrow" aria-hidden="true">→</span>
+          <span><strong>Vault .zip</strong></span>
+        </div>
+        <p>Every file is authenticated with AES-GCM and verified against its SHA-256 hash before your browser packages the archive. Source code and plugin instructions are on <a href="https://github.com/alexboden/obsidian-encrypted-github-backup" rel="noopener noreferrer">GitHub</a>.</p>
+      </article>
+    </main>
   `;
 
   if (mode === "github" && commits.length > 0) {
