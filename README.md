@@ -25,7 +25,7 @@ Create a new empty repository on GitHub (private or public, e.g. `your-user/vaul
   - **GitHub repository:** `your-user/vault-backup`
   - **GitHub branch:** `main`
   - **GitHub personal access token:** paste your fine-grained PAT
-  - **Vault passphrase:** enter a strong passphrase and save it in a password manager (it cannot be recovered if lost)
+  - **Vault passphrase:** enter a strong passphrase and save it in a password manager (**it cannot be recovered if lost**)
 - Click **Test connection**, then **Back up now** (or click the upload-cloud ribbon icon).
 
 ---
