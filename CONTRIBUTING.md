@@ -16,7 +16,8 @@ npm test
 - `packages/core` — Argon2id / HKDF-SHA256 / AES-256-GCM cryptography, format validation, ignore matcher, and ZIP helpers.
 - `packages/plugin` — Obsidian community plugin (desktop and mobile).
 - `packages/web` — Static browser-only `.zip` decryptor hosted at [obsidian-backup.alexboden.ca](https://obsidian-backup.alexboden.ca).
-- `packages/cli` — Offline terminal `verify`, `restore`, and `restore-zip` tool.
+
+The standalone offline terminal CLI lives in [obsidian-encrypted-github-backup-cli](https://github.com/alexboden/obsidian-encrypted-github-backup-cli).
 
 ## Pull requests
 

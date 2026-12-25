@@ -563,7 +563,25 @@ function render(): void {
       undefined,
       "Every file is authenticated with AES-GCM and verified against its SHA-256 hash before your browser packages the archive. Need to configure Obsidian backups first? Read the ",
       el("a", { href: "./setup/" }, "Setup guide"),
-      " or view the source on ",
+      ", install the ",
+      el(
+        "a",
+        {
+          href: "https://community.obsidian.md/plugins/encrypted-github-backup",
+          rel: "noopener noreferrer"
+        },
+        "Obsidian plugin"
+      ),
+      ", use the offline ",
+      el(
+        "a",
+        {
+          href: "https://github.com/alexboden/obsidian-encrypted-github-backup-cli",
+          rel: "noopener noreferrer"
+        },
+        "recovery CLI"
+      ),
+      ", or view the source on ",
       el(
         "a",
         {

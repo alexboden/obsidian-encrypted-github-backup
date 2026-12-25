@@ -68,8 +68,12 @@
         <ul>
           <li>
             <strong>Community plugins:</strong> Open
-            <em>Settings → Community plugins → Browse</em> and search for
-            <strong>Encrypted GitHub Backup</strong>.
+            <em>Settings → Community plugins → Browse</em> and install
+            <a
+              href="https://community.obsidian.md/plugins/encrypted-github-backup"
+              rel="noopener noreferrer"
+              ><strong>Encrypted GitHub Backup</strong></a
+            >.
           </li>
           <li>
             <strong>BRAT (beta / auto-updates):</strong> Install
@@ -111,13 +115,19 @@
         <p>
           To decrypt and download a snapshot in your browser, use the
           <a href="../">Extract page</a>. For very large vaults or offline terminal recovery, clone
-          your backup repository and use the CLI:
+          your backup repository and use the standalone
+          <a
+            href="https://github.com/alexboden/obsidian-encrypted-github-backup-cli"
+            rel="noopener noreferrer"
+            >CLI tool</a
+          >:
         </p>
         <pre class="code-block"><code>git clone https://github.com/your-username/vault-backup.git /tmp/vault-backup
-npm install
-npm run build -w @oegb/core &amp;&amp; npm run build -w @oegb/cli
-node packages/cli/dist/index.js verify --repo /tmp/vault-backup
-node packages/cli/dist/index.js restore --repo /tmp/vault-backup --out ./restored-vault</code></pre>
+git clone https://github.com/alexboden/obsidian-encrypted-github-backup-cli.git
+cd obsidian-encrypted-github-backup-cli
+npm install &amp;&amp; npm run build
+node dist/index.js verify --repo /tmp/vault-backup
+node dist/index.js restore --repo /tmp/vault-backup --out ./restored-vault</code></pre>
         <p>
           Full source code and technical details are available on
           <a

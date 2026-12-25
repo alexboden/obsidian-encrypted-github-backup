@@ -20,7 +20,7 @@ Create a new empty repository on GitHub (private or public, e.g. `your-user/vaul
 4. Copy the generated token (`github_pat_...`).
 
 ### 3. Install & configure the Obsidian plugin
-- **Community Plugins:** Search for **Encrypted GitHub Backup** under **Settings → Community plugins → Browse** (or install via [BRAT](https://github.com/TfTHacker/obsidian42-brat) with `alexboden/obsidian-encrypted-github-backup`, or download `manifest.json`, `main.js`, and `styles.css` from the [latest release](https://github.com/alexboden/obsidian-encrypted-github-backup/releases/latest)).
+- **Community Plugins:** Install [**Encrypted GitHub Backup**](https://community.obsidian.md/plugins/encrypted-github-backup) from **Settings → Community plugins → Browse** (or install via [BRAT](https://github.com/TfTHacker/obsidian42-brat) with `alexboden/obsidian-encrypted-github-backup`, or download `manifest.json`, `main.js`, and `styles.css` from the [latest release](https://github.com/alexboden/obsidian-encrypted-github-backup/releases/latest)).
 - Open **Settings → Encrypted GitHub Backup**:
   - **GitHub repository:** `your-user/vault-backup`
   - **GitHub branch:** `main`
@@ -38,12 +38,14 @@ Open the hosted minimal decryptor at **[obsidian-backup.alexboden.ca](https://ob
 - **Local ZIP / Folder:** Select a GitHub "Download ZIP" or cloned folder for completely offline browser recovery.
 
 ### In the terminal
+Use the standalone offline recovery CLI ([obsidian-encrypted-github-backup-cli](https://github.com/alexboden/obsidian-encrypted-github-backup-cli)):
 ```bash
 git clone https://github.com/your-user/vault-backup.git /tmp/vault-backup
-npm install
-npm run build -w @oegb/core && npm run build -w @oegb/cli
-node packages/cli/dist/index.js verify --repo /tmp/vault-backup
-node packages/cli/dist/index.js restore --repo /tmp/vault-backup --out ./restored-vault
+git clone https://github.com/alexboden/obsidian-encrypted-github-backup-cli.git
+cd obsidian-encrypted-github-backup-cli
+npm install && npm run build
+node dist/index.js verify --repo /tmp/vault-backup
+node dist/index.js restore --repo /tmp/vault-backup --out ./restored-vault
 ```
 
 ---
