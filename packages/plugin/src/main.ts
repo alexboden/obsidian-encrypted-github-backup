@@ -1,6 +1,7 @@
-import { Notice, Plugin } from "obsidian";
+import { Notice, Platform, Plugin } from "obsidian";
 import { defaultIgnorePatterns, zeroizeKeys, type VaultKeys } from "@oegb/core";
 import { executeBackup, fetchHealth, type HealthResponse, type RateLimitInfo } from "./backup.js";
+import { parseGithubRepo } from "./github-backend.js";
 import { BackupSettingTab } from "./settings.js";
 import { DEFAULT_SETTINGS, type PluginSettings } from "./settings-model.js";
 
@@ -20,7 +21,7 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
     this.statusBarEl = this.addStatusBarItem();
     this.setStatus("Backup: idle");
 
-    this.addRibbonIcon("upload-cloud", "Back up vault (encrypted)", () => {
+    this.addRibbonIcon("upload-cloud", "Back up encrypted vault to GitHub", () => {
       void this.runBackup(true);
     });
 
@@ -29,6 +30,24 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
       name: "Back up vault now",
       callback: () => {
         void this.runBackup(true);
+      }
+    });
+
+    this.addCommand({
+      id: "open-backup-repo",
+      name: "Open encrypted repository on GitHub",
+      callback: () => {
+        if (!this.backupSettings.githubRepo) {
+          new Notice("Configure GitHub repository in Encrypted GitHub Backup settings.");
+          return;
+        }
+        try {
+          const { owner, repo } = parseGithubRepo(this.backupSettings.githubRepo);
+          const url = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+          window.open(url, "_blank", "noopener,noreferrer");
+        } catch (err) {
+          new Notice(err instanceof Error ? err.message : String(err));
+        }
       }
     });
 
@@ -68,6 +87,11 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
       zeroizeKeys(this.cachedKeys);
       this.cachedKeys = null;
     }
+  }
+
+  clearRepoStats(): void {
+    this.lastRepoSizeKiB = null;
+    this.lastBlobCount = null;
   }
 
   resetSchedule(): void {
@@ -114,6 +138,9 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
     }
 
     this.backingUp = true;
+    if (interactive && Platform.isMobile) {
+      new Notice("Starting encrypted backup to GitHub…");
+    }
     const settingsSnapshot = { ...this.backupSettings };
     const sameTarget = (): boolean =>
       this.backupSettings.githubRepo === settingsSnapshot.githubRepo &&
@@ -149,21 +176,22 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
       if (result.repoSizeKiB !== undefined) {
         this.lastRepoSizeKiB = result.repoSizeKiB;
       }
+      if (result.blobCount !== undefined) {
+        this.lastBlobCount = result.blobCount;
+      }
+      this.resetSchedule();
 
       const now = new Date().toTimeString().slice(0, 5);
-      const quotaSuffix = result.rateLimit
-        ? ` API quota: ${result.rateLimit.used}/${result.rateLimit.limit} used.`
-        : "";
       if (result.status === "up_to_date") {
         this.setStatus(`Backup: up to date (${now})`);
         if (interactive) {
-          new Notice(`Vault already up to date (${result.totalFiles} files).${quotaSuffix}`);
+          new Notice(`Vault already up to date (${result.totalFiles} files).`);
         }
       } else {
         this.setStatus(`Backup: ok (${now})`);
         if (interactive) {
           new Notice(
-            `Vault backed up (+${result.addedBlobs ?? 0} / -${result.removedBlobs ?? 0} blobs, ${result.totalFiles} files).${quotaSuffix}`
+            `Vault backed up (+${result.addedBlobs ?? 0} / -${result.removedBlobs ?? 0} blobs, ${result.totalFiles} files).`
           );
         }
       }

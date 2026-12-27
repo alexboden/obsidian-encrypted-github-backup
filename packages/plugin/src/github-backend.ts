@@ -57,6 +57,7 @@ export interface GithubBackupResult {
   addedBlobs?: number;
   removedBlobs?: number;
   totalFiles: number;
+  blobCount: number;
   repoSizeKiB?: number;
   rateLimit?: GithubRateLimitInfo;
 }
@@ -197,6 +198,12 @@ export function formatRepoSizeKiB(kib: number): string {
   return `${(kib / (1024 * 1024)).toFixed(2)} GB`;
 }
 
+function renderProgressBar(percent: number, width = 12): string {
+  const clamped = Math.min(100, Math.max(0, percent));
+  const filled = Math.round((clamped / 100) * width);
+  return `${"█".repeat(filled)}${"░".repeat(width - filled)}`;
+}
+
 export function buildBackupRepoReadme(params: {
   owner: string;
   repo: string;
@@ -204,84 +211,37 @@ export function buildBackupRepoReadme(params: {
   blobCount: number;
   updatedAtIso: string;
   repoSizeKiB?: number;
-  rateLimit?: GithubRateLimitInfo;
 }): string {
-  const { owner, repo, branch, blobCount, updatedAtIso, repoSizeKiB, rateLimit } = params;
-  const repoSlug = `${owner}/${repo}`;
-  const repoUrl = `https://github.com/${owner}/${repo}.git`;
+  const { owner, repo, branch, blobCount, updatedAtIso, repoSizeKiB } = params;
 
   const statusRows: string[] = [
-    `| Last snapshot (UTC) | \`${updatedAtIso.slice(0, 19).replace("T", " ")} UTC\` |`,
-    `| Branch | \`${branch}\` |`,
+    `| Last snapshot | \`${updatedAtIso.slice(0, 19).replace("T", " ")} UTC\` |`,
+    `| Repository | \`${owner}/${repo}\` (\`${branch}\`) |`,
     `| Encrypted blobs | ${blobCount.toLocaleString()} |`
   ];
   if (repoSizeKiB !== undefined) {
     const pctOfRecommended = Math.min(999, Math.round((repoSizeKiB / (1024 * 1024)) * 100));
+    const bar = renderProgressBar(pctOfRecommended);
     statusRows.push(
-      `| Repository size | ${formatRepoSizeKiB(repoSizeKiB)} (${pctOfRecommended}% of GitHub's ~1 GB recommended limit) |`
-    );
-  }
-  if (rateLimit) {
-    const pct = Math.min(100, Math.round((rateLimit.used / rateLimit.limit) * 100));
-    const resetUtc =
-      rateLimit.resetAt > 0
-        ? `, resets ${new Date(rateLimit.resetAt).toISOString().slice(11, 16)} UTC`
-        : "";
-    statusRows.push(
-      `| GitHub API quota (at commit) | ${rateLimit.used.toLocaleString()} / ${rateLimit.limit.toLocaleString()} used (${pct}%, ${rateLimit.remaining.toLocaleString()} remaining${resetUtc}) |`
+      `| Repository size | \`${bar}\` **${pctOfRecommended}%** — ${formatRepoSizeKiB(repoSizeKiB)} / 1 GB recommended |`
     );
   }
 
   return `${MANAGED_README_MARKER}
 # Encrypted Obsidian Vault Backup
 
-This repository stores client-side encrypted snapshots created by [**Encrypted GitHub Backup**](https://community.obsidian.md/plugins/encrypted-github-backup) for Obsidian ([plugin source](https://github.com/alexboden/obsidian-encrypted-github-backup)).
+Client-side encrypted backup created by [Encrypted GitHub Backup](https://community.obsidian.md/plugins/encrypted-github-backup).
 
-All note contents, attachments, filenames, and folder paths are encrypted locally (\`Argon2id\` + \`HKDF-SHA256\` + \`AES-256-GCM\`) before upload. Only \`format.json\`, \`manifest.enc\`, and opaque ciphertext files under \`blobs/\` are stored here.
-
-## Backup Status
-
-| Metric | Value |
+| Metric | Status |
 | --- | --- |
 ${statusRows.join("\n")}
 
-## How to Decrypt & Restore
-
-> You will need your **vault passphrase** to decrypt any snapshot. It is never stored in this repository and cannot be recovered if lost.
-
-### Option 1: In the browser (recommended)
-
-Open **[obsidian-backup.alexboden.ca](https://obsidian-backup.alexboden.ca)** — decryption and integrity verification run 100% locally in your browser:
-
-1. **GitHub Repo tab:** Enter \`${repoSlug}\` (expand options to pick a branch/commit or add a read-only GitHub token if this repo is private), enter your **vault passphrase**, and click **Decrypt & Download Vault (.zip)**.
-2. **Local ZIP / Folder tab:** Download this repo as a \`.zip\` from GitHub (or clone it locally) and select it for completely offline browser recovery.
-
-### Option 2: Offline in the terminal (CLI)
-
-Use the standalone offline recovery CLI ([obsidian-encrypted-github-backup-cli](https://github.com/alexboden/obsidian-encrypted-github-backup-cli)):
-
-\`\`\`bash
-git clone ${repoUrl} /tmp/vault-backup
-git clone https://github.com/alexboden/obsidian-encrypted-github-backup-cli.git
-cd obsidian-encrypted-github-backup-cli
-npm install && npm run build
-node dist/index.js verify --repo /tmp/vault-backup
-node dist/index.js restore --repo /tmp/vault-backup --out ./restored-vault
-\`\`\`
-
-To export a decrypted \`.zip\` instead of a folder:
-
-\`\`\`bash
-node dist/index.js restore-zip --repo /tmp/vault-backup --out ./restored-vault.zip
-\`\`\`
-
 ## Links
 
-- Browser decryptor: [obsidian-backup.alexboden.ca](https://obsidian-backup.alexboden.ca)
-- Plugin setup guide: [obsidian-backup.alexboden.ca/setup/](https://obsidian-backup.alexboden.ca/setup/)
-- Obsidian Community plugin: [community.obsidian.md/plugins/encrypted-github-backup](https://community.obsidian.md/plugins/encrypted-github-backup)
-- Plugin source code: [github.com/alexboden/obsidian-encrypted-github-backup](https://github.com/alexboden/obsidian-encrypted-github-backup)
-- Offline recovery CLI: [github.com/alexboden/obsidian-encrypted-github-backup-cli](https://github.com/alexboden/obsidian-encrypted-github-backup-cli)
+- **Decrypt in browser:** [obsidian-backup.alexboden.ca](https://obsidian-backup.alexboden.ca)
+- **Setup & restore guide:** [obsidian-backup.alexboden.ca/setup/](https://obsidian-backup.alexboden.ca/setup/)
+- **Offline CLI:** [obsidian-encrypted-github-backup-cli](https://github.com/alexboden/obsidian-encrypted-github-backup-cli)
+- **Plugin:** [community.obsidian.md/plugins/encrypted-github-backup](https://community.obsidian.md/plugins/encrypted-github-backup) ([source](https://github.com/alexboden/obsidian-encrypted-github-backup))
 `;
 }
 
@@ -975,6 +935,7 @@ export async function executeGithubBackup(params: {
             status: "up_to_date",
             commitSha: state.headSha,
             totalFiles: entries.length,
+            blobCount: requiredSet.size,
             ...(latestRateLimit ? { rateLimit: latestRateLimit } : {})
           };
         }
@@ -1274,8 +1235,7 @@ export async function executeGithubBackup(params: {
       branch,
       blobCount: requiredSet.size,
       updatedAtIso: manifest.createdAt,
-      ...(repoSizeKiB !== undefined ? { repoSizeKiB } : {}),
-      ...(latestRateLimit ? { rateLimit: latestRateLimit } : {})
+      ...(repoSizeKiB !== undefined ? { repoSizeKiB } : {})
     });
     const readmeBlobSha = await createGitBlob(
       request,
@@ -1332,6 +1292,7 @@ export async function executeGithubBackup(params: {
     addedBlobs: uploadedBlobShas.size,
     removedBlobs,
     totalFiles: entries.length,
+    blobCount: requiredSet.size,
     ...(repoSizeKiB !== undefined ? { repoSizeKiB } : {}),
     ...(latestRateLimit ? { rateLimit: latestRateLimit } : {})
   };

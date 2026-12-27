@@ -4,7 +4,7 @@ Zero-trust, client-side encrypted backups for your Obsidian vault pushed directl
 
 All note contents, attachments, filenames, and folder paths are encrypted locally inside Obsidian (`Argon2id` + `HKDF-SHA256` + `AES-256-GCM`) before leaving your device. GitHub only ever sees `format.json`, `manifest.enc`, and opaque `blobs/<xx>/<hex>.enc` ciphertext files.
 
-Works on **desktop and mobile** (`isDesktopOnly: false`).
+Works on **desktop and mobile** (`isDesktopOnly: false`). Because GitHub recommends keeping repositories under ~1 GB, this plugin is meant for sufficiently small vaults (typically text-heavy or small-to-medium vaults).
 
 ---
 

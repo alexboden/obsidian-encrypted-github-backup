@@ -623,7 +623,8 @@ describe("Direct GitHub serverless backend", () => {
     expect(readme).toContain("https://community.obsidian.md/plugins/encrypted-github-backup");
     expect(readme).toContain("alice/vault-backup");
     expect(readme).toContain("14.2 MB");
-    expect(readme).toContain("50 / 5,000 used");
+    expect(readme).toContain("░");
+    expect(readme).not.toContain("GitHub API quota");
     // Privacy invariant: never leak vault name, note filenames, or passphrase into plaintext README
     expect(readme).not.toContain("QuotaVault");
     expect(readme).not.toContain("secret-diary.md");

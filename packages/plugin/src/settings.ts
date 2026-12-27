@@ -20,30 +20,14 @@ export class BackupSettingTab extends PluginSettingTab {
     const configDir = this.app.vault.configDir;
     const pinnedDesc = (): string =>
       `Pinned to ${this.plugin.backupSettings.pinnedFormatSha256.slice(0, 16)}… to protect against unexpected resets or format substitution. Reset only if you intentionally recreated or switched the backup repository.`;
-    const quotaDesc = (): string => {
-      const parts: string[] = [];
-      const rl = this.plugin.lastRateLimit;
-      if (rl) {
-        const pct = Math.min(100, Math.round((rl.used / rl.limit) * 100));
-        const resetPart =
-          rl.resetAt > 0
-            ? `, resets at ${new Date(rl.resetAt).toTimeString().slice(0, 5)}`
-            : "";
-        parts.push(
-          `API quota: ${rl.used.toLocaleString()} / ${rl.limit.toLocaleString()} used (${pct}%, ${rl.remaining.toLocaleString()} left${resetPart})`
-        );
+    const storageDesc = (): string => {
+      if (this.plugin.lastRepoSizeKiB === null) {
+        return "Run Test connection or Back up encrypted vault to GitHub to view repository size.";
       }
-      if (this.plugin.lastRepoSizeKiB !== null) {
-        const blobPart =
-          this.plugin.lastBlobCount !== null ? `, ${this.plugin.lastBlobCount} blobs` : "";
-        parts.push(
-          `Repository size: ${formatRepoSizeKiB(this.plugin.lastRepoSizeKiB)}${blobPart} (GitHub recommends staying under 1 GB)`
-        );
-      }
-      if (parts.length === 0) {
-        return "Run Test connection or Back up now to view GitHub API quota usage and repository size.";
-      }
-      return `${parts.join(". ")}.`;
+      const pct = Math.min(999, Math.round((this.plugin.lastRepoSizeKiB / (1024 * 1024)) * 100));
+      const blobPart =
+        this.plugin.lastBlobCount !== null ? `, ${this.plugin.lastBlobCount} blobs` : "";
+      return `${formatRepoSizeKiB(this.plugin.lastRepoSizeKiB)} / 1 GB recommended (${pct}%${blobPart}).`;
     };
 
     return [
@@ -58,6 +42,7 @@ export class BackupSettingTab extends PluginSettingTab {
               .onChange(async (value) => {
                 this.plugin.backupSettings.githubRepo = value.trim();
                 this.plugin.clearCachedKeys();
+                this.plugin.clearRepoStats();
                 await this.plugin.saveSettings();
               })
           );
@@ -74,6 +59,7 @@ export class BackupSettingTab extends PluginSettingTab {
               .onChange(async (value) => {
                 this.plugin.backupSettings.githubBranch = value.trim() || "main";
                 this.plugin.clearCachedKeys();
+                this.plugin.clearRepoStats();
                 await this.plugin.saveSettings();
               })
           );
@@ -182,10 +168,10 @@ export class BackupSettingTab extends PluginSettingTab {
         }
       },
       {
-        name: "GitHub quota and storage",
-        desc: quotaDesc(),
+        name: "GitHub repository storage",
+        desc: storageDesc(),
         render: (setting: Setting) => {
-          setting.setDesc(quotaDesc());
+          setting.setDesc(storageDesc());
         }
       },
       {
@@ -205,11 +191,6 @@ export class BackupSettingTab extends PluginSettingTab {
                   if (health.repoSizeKiB !== undefined) {
                     details.push(formatRepoSizeKiB(health.repoSizeKiB));
                   }
-                  if (health.rateLimit) {
-                    details.push(
-                      `API quota ${health.rateLimit.used}/${health.rateLimit.limit}`
-                    );
-                  }
                   new Notice(
                     health.ok
                       ? `GitHub repository reachable (${details.join(", ")})`
@@ -222,7 +203,7 @@ export class BackupSettingTab extends PluginSettingTab {
             )
             .addButton((btn) =>
               btn
-                .setButtonText("Back up now")
+                .setButtonText("Back up encrypted vault to GitHub")
                 .setCta()
                 .onClick(async () => {
                   await this.plugin.runBackup(true);
