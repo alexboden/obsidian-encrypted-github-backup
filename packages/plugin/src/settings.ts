@@ -49,23 +49,6 @@ export class BackupSettingTab extends PluginSettingTab {
         }
       },
       {
-        name: "GitHub branch",
-        desc: "Branch to commit encrypted snapshots to (default: main).",
-        render: (setting: Setting) => {
-          setting.addText((text) =>
-            text
-              .setPlaceholder("main")
-              .setValue(this.plugin.backupSettings.githubBranch)
-              .onChange(async (value) => {
-                this.plugin.backupSettings.githubBranch = value.trim() || "main";
-                this.plugin.clearCachedKeys();
-                this.plugin.clearRepoStats();
-                await this.plugin.saveSettings();
-              })
-          );
-        }
-      },
-      {
         name: "GitHub personal access token",
         desc: `Fine-grained PAT scoped to only this repository with Contents (Read and write) permission. Stored in this plugin's data.json — avoid syncing ${configDir}/plugins/ to untrusted services.`,
         render: (setting: Setting) => {
@@ -119,55 +102,6 @@ export class BackupSettingTab extends PluginSettingTab {
         }
       },
       {
-        name: `Include ${configDir} config folder`,
-        desc: "Back up Obsidian settings and plugins. Warning: other plugins' data.json files (e.g. sync credentials) will be included inside your encrypted backup. This plugin's own folder is always excluded.",
-        render: (setting: Setting) => {
-          setting.addToggle((toggle) =>
-            toggle
-              .setValue(this.plugin.backupSettings.includeObsidianConfig)
-              .onChange(async (value) => {
-                this.plugin.backupSettings.includeObsidianConfig = value;
-                await this.plugin.saveSettings();
-              })
-          );
-        }
-      },
-      {
-        name: "Ignore patterns",
-        desc: "One glob pattern per line (e.g. *.tmp, Private/).",
-        render: (setting: Setting) => {
-          setting.addTextArea((area) => {
-            area.inputEl.rows = 6;
-            area.inputEl.addClass("oegb-ignore-patterns");
-            area
-              .setValue(this.plugin.backupSettings.ignorePatterns)
-              .onChange(async (value) => {
-                this.plugin.backupSettings.ignorePatterns = value;
-                await this.plugin.saveSettings();
-              });
-          });
-        }
-      },
-      {
-        name: "Pinned vault format fingerprint",
-        desc: pinnedDesc(),
-        visible: () => Boolean(this.plugin.backupSettings.pinnedFormatSha256),
-        render: (setting: Setting) => {
-          setting.setDesc(pinnedDesc()).addButton((btn) =>
-            btn
-              .setButtonText("Reset pin")
-              .setDestructive()
-              .onClick(async () => {
-                this.plugin.backupSettings.pinnedFormatSha256 = "";
-                this.plugin.clearCachedKeys();
-                await this.plugin.saveSettings();
-                new Notice("Pinned vault format fingerprint cleared.");
-                this.update();
-              })
-          );
-        }
-      },
-      {
         name: "GitHub repository storage",
         desc: storageDesc(),
         render: (setting: Setting) => {
@@ -211,6 +145,93 @@ export class BackupSettingTab extends PluginSettingTab {
                 })
             );
         }
+      },
+      {
+        type: "group",
+        heading: "Advanced",
+        items: [
+          {
+            name: "GitHub branch",
+            desc: "Branch to commit encrypted snapshots to (default: main).",
+            render: (setting: Setting) => {
+              setting.addText((text) =>
+                text
+                  .setPlaceholder("main")
+                  .setValue(this.plugin.backupSettings.githubBranch)
+                  .onChange(async (value) => {
+                    this.plugin.backupSettings.githubBranch = value.trim() || "main";
+                    this.plugin.clearCachedKeys();
+                    this.plugin.clearRepoStats();
+                    await this.plugin.saveSettings();
+                  })
+              );
+            }
+          },
+          {
+            name: `Include ${configDir} config folder`,
+            desc: "Back up Obsidian settings and plugins. Warning: other plugins' data.json files (e.g. sync credentials) will be included inside your encrypted backup. This plugin's own folder is always excluded.",
+            render: (setting: Setting) => {
+              setting.addToggle((toggle) =>
+                toggle
+                  .setValue(this.plugin.backupSettings.includeObsidianConfig)
+                  .onChange(async (value) => {
+                    this.plugin.backupSettings.includeObsidianConfig = value;
+                    await this.plugin.saveSettings();
+                  })
+              );
+            }
+          },
+          {
+            name: "Ignore patterns",
+            desc: "One glob pattern per line (e.g. *.tmp, Private/).",
+            render: (setting: Setting) => {
+              setting.addTextArea((area) => {
+                area.inputEl.rows = 6;
+                area.inputEl.addClass("oegb-ignore-patterns");
+                area
+                  .setValue(this.plugin.backupSettings.ignorePatterns)
+                  .onChange(async (value) => {
+                    this.plugin.backupSettings.ignorePatterns = value;
+                    await this.plugin.saveSettings();
+                  });
+              });
+            }
+          },
+          {
+            name: "Show status bar indicator",
+            desc: "Display live backup status in the bottom-right status bar (desktop only).",
+            render: (setting: Setting) => {
+              setting.addToggle((toggle) =>
+                toggle
+                  .setValue(this.plugin.backupSettings.showStatusBar)
+                  .onChange(async (value) => {
+                    this.plugin.backupSettings.showStatusBar = value;
+                    await this.plugin.saveSettings();
+                    this.plugin.syncStatusBarVisibility();
+                  })
+              );
+            }
+          },
+          {
+            name: "Pinned vault format fingerprint",
+            desc: pinnedDesc(),
+            visible: () => Boolean(this.plugin.backupSettings.pinnedFormatSha256),
+            render: (setting: Setting) => {
+              setting.setDesc(pinnedDesc()).addButton((btn) =>
+                btn
+                  .setButtonText("Reset pin")
+                  .setDestructive()
+                  .onClick(async () => {
+                    this.plugin.backupSettings.pinnedFormatSha256 = "";
+                    this.plugin.clearCachedKeys();
+                    await this.plugin.saveSettings();
+                    new Notice("Pinned vault format fingerprint cleared.");
+                    this.update();
+                  })
+              );
+            }
+          }
+        ]
       }
     ];
   }

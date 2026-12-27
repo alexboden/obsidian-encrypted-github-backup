@@ -11,6 +11,7 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
   private backingUp = false;
   private lastScheduledAt = Date.now();
   private statusBarEl: HTMLElement | null = null;
+  private lastStatusText = "Backup: idle";
   lastRateLimit: RateLimitInfo | null = null;
   lastRepoSizeKiB: number | null = null;
   lastBlobCount: number | null = null;
@@ -18,8 +19,7 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
   override async onload(): Promise<void> {
     await this.loadSettings();
 
-    this.statusBarEl = this.addStatusBarItem();
-    this.setStatus("Backup: idle");
+    this.syncStatusBarVisibility();
 
     this.addRibbonIcon("upload-cloud", "Back up encrypted vault to GitHub", () => {
       void this.runBackup(true);
@@ -98,7 +98,20 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
     this.lastScheduledAt = Date.now();
   }
 
+  syncStatusBarVisibility(): void {
+    if (this.backupSettings.showStatusBar && !Platform.isMobile) {
+      if (!this.statusBarEl) {
+        this.statusBarEl = this.addStatusBarItem();
+      }
+      this.statusBarEl.setText(this.lastStatusText);
+    } else if (this.statusBarEl) {
+      this.statusBarEl.remove();
+      this.statusBarEl = null;
+    }
+  }
+
   private setStatus(text: string): void {
+    this.lastStatusText = text;
     if (this.statusBarEl) {
       this.statusBarEl.setText(text);
     }
@@ -138,7 +151,7 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
     }
 
     this.backingUp = true;
-    if (interactive && Platform.isMobile) {
+    if (interactive && !this.statusBarEl) {
       new Notice("Starting encrypted backup to GitHub…");
     }
     const settingsSnapshot = { ...this.backupSettings };
