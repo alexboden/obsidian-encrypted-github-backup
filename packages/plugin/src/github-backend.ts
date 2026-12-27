@@ -44,12 +44,21 @@ export interface ScannedVaultFile {
   readBytes(): Promise<Uint8Array>;
 }
 
+export interface GithubRateLimitInfo {
+  limit: number;
+  used: number;
+  remaining: number;
+  resetAt: number;
+}
+
 export interface GithubBackupResult {
   status: "up_to_date" | "committed";
   commitSha?: string | null;
   addedBlobs?: number;
   removedBlobs?: number;
   totalFiles: number;
+  repoSizeKiB?: number;
+  rateLimit?: GithubRateLimitInfo;
 }
 
 export interface GithubHealthResult {
@@ -57,6 +66,8 @@ export interface GithubHealthResult {
   initialized: boolean;
   lastCommitSha?: string | null;
   blobCount?: number;
+  repoSizeKiB?: number;
+  rateLimit?: GithubRateLimitInfo;
 }
 
 interface TreeEntry {
@@ -77,6 +88,7 @@ interface RemoteRepoState {
 
 const OWNER_REPO_SEG_RE = /^[A-Za-z0-9_.-]{1,100}$/;
 const BLOB_PATH_RE = /^blobs\/([0-9a-f]{2})\/([0-9a-f]{64}(?:\.p[0-9]{1,6})?)\.enc$/;
+const MANAGED_README_MARKER = "<!-- oegb:managed-readme -->";
 const DEFAULT_CHECKPOINT_BATCH_SIZE = 75;
 const DEFAULT_WRITE_PACING_THRESHOLD = 20;
 const DEFAULT_WRITE_DELAY_MS = 800;
@@ -87,6 +99,7 @@ const MAX_REQUEST_ATTEMPTS = 6;
 interface GithubRequestOptions {
   onProgress?: (message: string) => void;
   onRateLimited?: () => void;
+  onRateLimitUpdate?: (info: GithubRateLimitInfo) => void;
   sleepFn?: (ms: number) => Promise<void>;
 }
 
@@ -178,6 +191,100 @@ function encodeBranchRef(branch: string): string {
     .join("/");
 }
 
+export function formatRepoSizeKiB(kib: number): string {
+  if (kib < 1024) return `${Math.round(kib)} KB`;
+  if (kib < 1024 * 1024) return `${(kib / 1024).toFixed(1)} MB`;
+  return `${(kib / (1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function buildBackupRepoReadme(params: {
+  owner: string;
+  repo: string;
+  branch: string;
+  blobCount: number;
+  updatedAtIso: string;
+  repoSizeKiB?: number;
+  rateLimit?: GithubRateLimitInfo;
+}): string {
+  const { owner, repo, branch, blobCount, updatedAtIso, repoSizeKiB, rateLimit } = params;
+  const repoSlug = `${owner}/${repo}`;
+  const repoUrl = `https://github.com/${owner}/${repo}.git`;
+
+  const statusRows: string[] = [
+    `| Last snapshot (UTC) | \`${updatedAtIso.slice(0, 19).replace("T", " ")} UTC\` |`,
+    `| Branch | \`${branch}\` |`,
+    `| Encrypted blobs | ${blobCount.toLocaleString()} |`
+  ];
+  if (repoSizeKiB !== undefined) {
+    const pctOfRecommended = Math.min(999, Math.round((repoSizeKiB / (1024 * 1024)) * 100));
+    statusRows.push(
+      `| Repository size | ${formatRepoSizeKiB(repoSizeKiB)} (${pctOfRecommended}% of GitHub's ~1 GB recommended limit) |`
+    );
+  }
+  if (rateLimit) {
+    const pct = Math.min(100, Math.round((rateLimit.used / rateLimit.limit) * 100));
+    const resetUtc =
+      rateLimit.resetAt > 0
+        ? `, resets ${new Date(rateLimit.resetAt).toISOString().slice(11, 16)} UTC`
+        : "";
+    statusRows.push(
+      `| GitHub API quota (at commit) | ${rateLimit.used.toLocaleString()} / ${rateLimit.limit.toLocaleString()} used (${pct}%, ${rateLimit.remaining.toLocaleString()} remaining${resetUtc}) |`
+    );
+  }
+
+  return `${MANAGED_README_MARKER}
+# Encrypted Obsidian Vault Backup
+
+This repository stores client-side encrypted snapshots created by [**Encrypted GitHub Backup**](https://community.obsidian.md/plugins/encrypted-github-backup) for Obsidian ([plugin source](https://github.com/alexboden/obsidian-encrypted-github-backup)).
+
+All note contents, attachments, filenames, and folder paths are encrypted locally (\`Argon2id\` + \`HKDF-SHA256\` + \`AES-256-GCM\`) before upload. Only \`format.json\`, \`manifest.enc\`, and opaque ciphertext files under \`blobs/\` are stored here.
+
+## Backup Status
+
+| Metric | Value |
+| --- | --- |
+${statusRows.join("\n")}
+
+## How to Decrypt & Restore
+
+> You will need your **vault passphrase** to decrypt any snapshot. It is never stored in this repository and cannot be recovered if lost.
+
+### Option 1: In the browser (recommended)
+
+Open **[obsidian-backup.alexboden.ca](https://obsidian-backup.alexboden.ca)** — decryption and integrity verification run 100% locally in your browser:
+
+1. **GitHub Repo tab:** Enter \`${repoSlug}\` (expand options to pick a branch/commit or add a read-only GitHub token if this repo is private), enter your **vault passphrase**, and click **Decrypt & Download Vault (.zip)**.
+2. **Local ZIP / Folder tab:** Download this repo as a \`.zip\` from GitHub (or clone it locally) and select it for completely offline browser recovery.
+
+### Option 2: Offline in the terminal (CLI)
+
+Use the standalone offline recovery CLI ([obsidian-encrypted-github-backup-cli](https://github.com/alexboden/obsidian-encrypted-github-backup-cli)):
+
+\`\`\`bash
+git clone ${repoUrl} /tmp/vault-backup
+git clone https://github.com/alexboden/obsidian-encrypted-github-backup-cli.git
+cd obsidian-encrypted-github-backup-cli
+npm install && npm run build
+node dist/index.js verify --repo /tmp/vault-backup
+node dist/index.js restore --repo /tmp/vault-backup --out ./restored-vault
+\`\`\`
+
+To export a decrypted \`.zip\` instead of a folder:
+
+\`\`\`bash
+node dist/index.js restore-zip --repo /tmp/vault-backup --out ./restored-vault.zip
+\`\`\`
+
+## Links
+
+- Browser decryptor: [obsidian-backup.alexboden.ca](https://obsidian-backup.alexboden.ca)
+- Plugin setup guide: [obsidian-backup.alexboden.ca/setup/](https://obsidian-backup.alexboden.ca/setup/)
+- Obsidian Community plugin: [community.obsidian.md/plugins/encrypted-github-backup](https://community.obsidian.md/plugins/encrypted-github-backup)
+- Plugin source code: [github.com/alexboden/obsidian-encrypted-github-backup](https://github.com/alexboden/obsidian-encrypted-github-backup)
+- Offline recovery CLI: [github.com/alexboden/obsidian-encrypted-github-backup-cli](https://github.com/alexboden/obsidian-encrypted-github-backup-cli)
+`;
+}
+
 function headerValue(headers: Record<string, string>, name: string): string | undefined {
   const target = name.toLowerCase();
   for (const [k, v] of Object.entries(headers)) {
@@ -207,6 +314,29 @@ function extractApiMessage(res: HttpResponse): string {
     }
   }
   return (res.text ?? "").trim().slice(0, 200);
+}
+
+function parseRateLimitHeaders(headers: Record<string, string>): GithubRateLimitInfo | undefined {
+  const limitRaw = headerValue(headers, "x-ratelimit-limit");
+  const remainingRaw = headerValue(headers, "x-ratelimit-remaining");
+  if (!limitRaw || !remainingRaw) return undefined;
+
+  const limit = Number.parseInt(limitRaw, 10);
+  const remaining = Number.parseInt(remainingRaw, 10);
+  if (!Number.isFinite(limit) || limit <= 0 || !Number.isFinite(remaining) || remaining < 0) {
+    return undefined;
+  }
+
+  const usedRaw = headerValue(headers, "x-ratelimit-used");
+  const parsedUsed = usedRaw ? Number.parseInt(usedRaw, 10) : Number.NaN;
+  const used =
+    Number.isFinite(parsedUsed) && parsedUsed >= 0 ? parsedUsed : Math.max(0, limit - remaining);
+
+  const resetRaw = headerValue(headers, "x-ratelimit-reset");
+  const parsedReset = resetRaw ? Number.parseInt(resetRaw, 10) : Number.NaN;
+  const resetAt = Number.isFinite(parsedReset) && parsedReset > 0 ? parsedReset * 1000 : 0;
+
+  return { limit, used, remaining, resetAt };
 }
 
 function computeRateLimitDelay(
@@ -281,6 +411,11 @@ async function githubRequest(
       headers,
       ...(serializedBody !== undefined ? { body: serializedBody } : {})
     });
+
+    const rateLimitInfo = parseRateLimitHeaders(res.headers);
+    if (rateLimitInfo) {
+      options?.onRateLimitUpdate?.(rateLimitInfo);
+    }
 
     const rateInfo = computeRateLimitDelay(res, attempt);
     const isTransient = res.status === 502 || res.status === 503 || res.status === 504;
@@ -378,14 +513,17 @@ async function inspectGithubRepo(
   token: string,
   owner: string,
   repo: string,
-  branch: string
+  branch: string,
+  options?: GithubRequestOptions
 ): Promise<RemoteRepoState> {
   const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   const refRes = await githubRequest(
     request,
     token,
     "GET",
-    `${repoPath}/git/ref/heads/${encodeBranchRef(branch)}`
+    `${repoPath}/git/ref/heads/${encodeBranchRef(branch)}`,
+    undefined,
+    options
   );
 
   if (refRes.status === 409) {
@@ -400,7 +538,7 @@ async function inspectGithubRepo(
   }
 
   if (refRes.status === 404) {
-    const repoRes = await githubRequest(request, token, "GET", repoPath);
+    const repoRes = await githubRequest(request, token, "GET", repoPath, undefined, options);
     if (repoRes.status === 401) {
       throw new Error("GitHub token is invalid or expired (HTTP 401)");
     }
@@ -414,7 +552,14 @@ async function inspectGithubRepo(
       throw new Error(`GitHub repo check failed (HTTP ${repoRes.status}): ${extractApiMessage(repoRes)}`);
     }
 
-    const commitsRes = await githubRequest(request, token, "GET", `${repoPath}/commits?per_page=1`);
+    const commitsRes = await githubRequest(
+      request,
+      token,
+      "GET",
+      `${repoPath}/commits?per_page=1`,
+      undefined,
+      options
+    );
     if (commitsRes.status === 409) {
       return {
         emptyRepo: true,
@@ -453,7 +598,9 @@ async function inspectGithubRepo(
     request,
     token,
     "GET",
-    `${repoPath}/git/commits/${encodeURIComponent(headSha)}`
+    `${repoPath}/git/commits/${encodeURIComponent(headSha)}`,
+    undefined,
+    options
   );
   if (commitRes.status !== 200) {
     throw new Error(`Failed to read HEAD commit (HTTP ${commitRes.status}): ${extractApiMessage(commitRes)}`);
@@ -468,7 +615,9 @@ async function inspectGithubRepo(
     request,
     token,
     "GET",
-    `${repoPath}/git/trees/${encodeURIComponent(treeSha)}?recursive=1`
+    `${repoPath}/git/trees/${encodeURIComponent(treeSha)}?recursive=1`,
+    undefined,
+    options
   );
   if (treeRes.status !== 200) {
     throw new Error(`Failed to read repository tree (HTTP ${treeRes.status}): ${extractApiMessage(treeRes)}`);
@@ -486,7 +635,9 @@ async function inspectGithubRepo(
       request,
       token,
       "GET",
-      `${repoPath}/git/trees/${encodeURIComponent(treeSha)}`
+      `${repoPath}/git/trees/${encodeURIComponent(treeSha)}`,
+      undefined,
+      options
     );
     if (rootTreeRes.status !== 200) {
       throw new Error(`Failed to read root tree (HTTP ${rootTreeRes.status})`);
@@ -515,7 +666,9 @@ async function inspectGithubRepo(
         request,
         token,
         "GET",
-        `${repoPath}/git/trees/${encodeURIComponent(blobsTreeSha)}`
+        `${repoPath}/git/trees/${encodeURIComponent(blobsTreeSha)}`,
+        undefined,
+        options
       );
       if (blobsTreeRes.status !== 200) {
         throw new Error(`Failed to read blobs tree (HTTP ${blobsTreeRes.status})`);
@@ -527,7 +680,9 @@ async function inspectGithubRepo(
           request,
           token,
           "GET",
-          `${repoPath}/git/trees/${encodeURIComponent(shard.sha)}`
+          `${repoPath}/git/trees/${encodeURIComponent(shard.sha)}`,
+          undefined,
+          options
         );
         if (shardRes.status !== 200) {
           throw new Error(`Failed to read blobs/${shard.path} tree (HTTP ${shardRes.status})`);
@@ -594,12 +749,20 @@ export async function fetchGithubHealth(
   }
   const { owner, repo } = parseGithubRepo(settings.githubRepo);
   const branch = validateGithubBranch(settings.githubBranch || "main");
+  let latestRateLimit: GithubRateLimitInfo | undefined;
+  const healthReqOpts: GithubRequestOptions = {
+    onRateLimitUpdate: (info) => {
+      latestRateLimit = info;
+    }
+  };
 
   const repoRes = await githubRequest(
     request,
     settings.githubToken,
     "GET",
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+    undefined,
+    healthReqOpts
   );
   if (repoRes.status === 401) {
     throw new Error("GitHub token is invalid or expired (HTTP 401)");
@@ -614,19 +777,32 @@ export async function fetchGithubHealth(
     throw new Error(`GitHub check failed (HTTP ${repoRes.status}): ${extractApiMessage(repoRes)}`);
   }
 
-  const repoMeta = repoRes.json as { permissions?: { push?: boolean } };
+  const repoMeta = repoRes.json as { permissions?: { push?: boolean }; size?: unknown };
   if (repoMeta?.permissions && repoMeta.permissions.push === false) {
     throw new Error(
       `GitHub token does not have write access (Contents: Read and write) to ${owner}/${repo}`
     );
   }
+  const repoSizeKiB =
+    typeof repoMeta?.size === "number" && Number.isFinite(repoMeta.size) && repoMeta.size >= 0
+      ? repoMeta.size
+      : undefined;
 
-  const state = await inspectGithubRepo(request, settings.githubToken, owner, repo, branch);
+  const state = await inspectGithubRepo(
+    request,
+    settings.githubToken,
+    owner,
+    repo,
+    branch,
+    healthReqOpts
+  );
   return {
     ok: true,
     initialized: Boolean(state.formatBlobSha),
     lastCommitSha: state.headSha,
-    blobCount: state.existingBlobs.size
+    blobCount: state.existingBlobs.size,
+    ...(repoSizeKiB !== undefined ? { repoSizeKiB } : {}),
+    ...(latestRateLimit ? { rateLimit: latestRateLimit } : {})
   };
 }
 
@@ -666,10 +842,26 @@ export async function executeGithubBackup(params: {
   const branch = validateGithubBranch(settings.githubBranch || "main");
   const token = settings.githubToken;
   const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  let latestRateLimit: GithubRateLimitInfo | undefined;
+  let currentWriteDelayMs = 0;
+
+  const requestOpts: GithubRequestOptions = {
+    onProgress,
+    sleepFn: doSleep,
+    onRateLimited: () => {
+      currentWriteDelayMs = Math.min(
+        Math.max(Math.round(currentWriteDelayMs * 1.5), 1_200),
+        MAX_WRITE_DELAY_MS
+      );
+    },
+    onRateLimitUpdate: (info) => {
+      latestRateLimit = info;
+    }
+  };
 
   // 1. Inspect GitHub repo & resolve format.json + keys (with SHA-256 format pinning)
   onProgress?.("Checking GitHub…");
-  const state = await inspectGithubRepo(request, token, owner, repo, branch);
+  const state = await inspectGithubRepo(request, token, owner, repo, branch, requestOpts);
 
   let keys: VaultKeys;
   let newFormatToPublish: VaultFormat | undefined;
@@ -677,7 +869,14 @@ export async function executeGithubBackup(params: {
   let formatPinnedThisRun = false;
 
   if (formatBlobSha) {
-    const formatBytes = await fetchGitBlobBytes(request, token, owner, repo, formatBlobSha);
+    const formatBytes = await fetchGitBlobBytes(
+      request,
+      token,
+      owner,
+      repo,
+      formatBlobSha,
+      requestOpts
+    );
     const remoteFormat = parseVaultFormat(JSON.parse(decoder.decode(formatBytes)));
     const remoteFingerprint = await computeFormatFingerprint(remoteFormat);
 
@@ -745,7 +944,10 @@ export async function executeGithubBackup(params: {
   const requiredSet = new Set(requiredBlobIds);
 
   // 3. Check if already up to date (decrypt remote manifest.enc to verify exact snapshot tag & blobs)
-  if (!newFormatToPublish && state.manifestBlobSha) {
+  const existingReadmeEntry = state.otherEntries.find(
+    (e) => e.path.toLowerCase() === "readme.md" && e.type === "blob"
+  );
+  if (!newFormatToPublish && state.manifestBlobSha && existingReadmeEntry) {
     let allBlobsPresent = state.existingBlobs.size === requiredSet.size;
     if (allBlobsPresent) {
       for (const id of requiredSet) {
@@ -763,7 +965,8 @@ export async function executeGithubBackup(params: {
           token,
           owner,
           repo,
-          state.manifestBlobSha
+          state.manifestBlobSha,
+          requestOpts
         );
         const remoteManifest = await decryptManifest(keys, remoteManifestEnc);
         const remoteTag = await computeSnapshotTag(keys, remoteManifest);
@@ -771,7 +974,8 @@ export async function executeGithubBackup(params: {
           return {
             status: "up_to_date",
             commitSha: state.headSha,
-            totalFiles: entries.length
+            totalFiles: entries.length,
+            ...(latestRateLimit ? { rateLimit: latestRateLimit } : {})
           };
         }
       } catch {
@@ -797,7 +1001,8 @@ export async function executeGithubBackup(params: {
         message: "Initialize encrypted vault format",
         content: bytesToBase64(formatJsonBytes),
         branch
-      }
+      },
+      requestOpts
     );
     if (initRes.status !== 201 && initRes.status !== 200) {
       throw new Error(
@@ -844,23 +1049,12 @@ export async function executeGithubBackup(params: {
   const totalMissing = missingSet.size;
   let uploadedCount = 0;
   let blobsSinceCheckpoint = 0;
-  let currentWriteDelayMs =
+  currentWriteDelayMs =
     params.writeDelayMs !== undefined
       ? Math.max(0, params.writeDelayMs)
       : totalMissing > DEFAULT_WRITE_PACING_THRESHOLD
         ? DEFAULT_WRITE_DELAY_MS
         : 0;
-
-  const requestOpts: GithubRequestOptions = {
-    onProgress,
-    sleepFn: doSleep,
-    onRateLimited: () => {
-      currentWriteDelayMs = Math.min(
-        Math.max(Math.round(currentWriteDelayMs * 1.5), 1_200),
-        MAX_WRITE_DELAY_MS
-      );
-    }
-  };
 
   const commitTreeAndFastForward = async (
     treeEntries: TreeEntry[],
@@ -1025,7 +1219,7 @@ export async function executeGithubBackup(params: {
     }
   }
 
-  // 6. Upload format.json (if non-empty repo without format.json yet) & manifest.enc
+  // 6. Upload format.json (if non-empty repo without format.json yet), manifest.enc, & managed README.md
   onProgress?.("Committing to GitHub…");
   const finalFormatBlobSha = await ensureFormatBlobUploaded();
 
@@ -1039,9 +1233,71 @@ export async function executeGithubBackup(params: {
     requestOpts
   );
 
+  let repoSizeKiB: number | undefined;
+  try {
+    const repoMetaRes = await githubRequest(request, token, "GET", repoPath, undefined, requestOpts);
+    if (repoMetaRes.status === 200) {
+      const sizeVal = (repoMetaRes.json as { size?: unknown })?.size;
+      if (typeof sizeVal === "number" && Number.isFinite(sizeVal) && sizeVal >= 0) {
+        repoSizeKiB = sizeVal;
+      }
+    }
+  } catch {
+    // Non-fatal: repository metadata is only used for README/settings display.
+  }
+
+  let shouldWriteManagedReadme = !existingReadmeEntry;
+  if (existingReadmeEntry) {
+    try {
+      const existingReadmeBytes = await fetchGitBlobBytes(
+        request,
+        token,
+        owner,
+        repo,
+        existingReadmeEntry.sha,
+        requestOpts
+      );
+      shouldWriteManagedReadme = decoder
+        .decode(existingReadmeBytes)
+        .startsWith(MANAGED_README_MARKER);
+    } catch {
+      shouldWriteManagedReadme = false;
+    }
+  }
+
+  let finalOtherEntries = state.otherEntries;
+  let managedReadmeEntry: TreeEntry | null = null;
+  if (shouldWriteManagedReadme) {
+    const readmeText = buildBackupRepoReadme({
+      owner,
+      repo,
+      branch,
+      blobCount: requiredSet.size,
+      updatedAtIso: manifest.createdAt,
+      ...(repoSizeKiB !== undefined ? { repoSizeKiB } : {}),
+      ...(latestRateLimit ? { rateLimit: latestRateLimit } : {})
+    });
+    const readmeBlobSha = await createGitBlob(
+      request,
+      token,
+      owner,
+      repo,
+      encoder.encode(readmeText),
+      requestOpts
+    );
+    finalOtherEntries = state.otherEntries.filter((e) => e.path.toLowerCase() !== "readme.md");
+    managedReadmeEntry = {
+      path: "README.md",
+      mode: "100644",
+      type: "blob",
+      sha: readmeBlobSha
+    };
+  }
+
   // 7. Create fresh tree (omitting base_tree atomically prunes deleted blobs while keeping non-backup files)
   const treeEntries: TreeEntry[] = [
-    ...state.otherEntries,
+    ...finalOtherEntries,
+    ...(managedReadmeEntry ? [managedReadmeEntry] : []),
     { path: "format.json", mode: "100644", type: "blob", sha: finalFormatBlobSha },
     { path: "manifest.enc", mode: "100644", type: "blob", sha: manifestBlobSha }
   ];
@@ -1075,6 +1331,8 @@ export async function executeGithubBackup(params: {
     commitSha: newCommitSha,
     addedBlobs: uploadedBlobShas.size,
     removedBlobs,
-    totalFiles: entries.length
+    totalFiles: entries.length,
+    ...(repoSizeKiB !== undefined ? { repoSizeKiB } : {}),
+    ...(latestRateLimit ? { rateLimit: latestRateLimit } : {})
   };
 }

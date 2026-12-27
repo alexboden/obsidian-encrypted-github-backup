@@ -44,6 +44,8 @@ class MockGithubServer {
   blobUploadCount = 0;
   commitCount = 0;
   forceRefConflictOnce = false;
+  repoSizeKiB?: number;
+  responseHeaders: Record<string, string> = {};
   onBlobPost?: (attemptIndex: number) => HttpResponse | null;
   private blobPostCalls = 0;
 
@@ -101,7 +103,7 @@ class MockGithubServer {
     const bodyObj = typeof params.body === "string" ? JSON.parse(params.body) : undefined;
     const ok = (status: number, data: unknown): HttpResponse => ({
       status,
-      headers: {},
+      headers: { ...this.responseHeaders },
       text: JSON.stringify(data),
       json: data
     });
@@ -110,7 +112,8 @@ class MockGithubServer {
       return ok(200, {
         full_name: "alice/vault-backup",
         default_branch: "main",
-        permissions: { pull: true, push: true }
+        permissions: { pull: true, push: true },
+        ...(this.repoSizeKiB !== undefined ? { size: this.repoSizeKiB } : {})
       });
     }
 
@@ -340,7 +343,7 @@ describe("Direct GitHub serverless backend", () => {
     expect(res3.status).toBe("committed");
     expect(res3.addedBlobs).toBe(2); // modified todo.md + new.md
     expect(res3.removedBlobs).toBe(1); // old todo.md pruned
-    expect(gh.blobUploadCount).toBe(uploadsBeforeInc + 3); // 2 blobs + 1 manifest.enc
+    expect(gh.blobUploadCount).toBe(uploadsBeforeInc + 4); // 2 blobs + 1 manifest.enc + 1 managed README.md
 
     // Decrypt the resulting GitHub tree from scratch with passphrase only!
     const treeFiles = gh.getHeadTree("main");
@@ -554,8 +557,8 @@ describe("Direct GitHub serverless backend", () => {
 
     expect(resumed.status).toBe("committed");
     expect(resumed.addedBlobs).toBe(3);
-    // 3 missing blobs + 1 manifest.enc
-    expect(gh.blobUploadCount).toBe(uploadsBeforeResume + 4);
+    // 3 missing blobs + 1 manifest.enc + 1 managed README.md
+    expect(gh.blobUploadCount).toBe(uploadsBeforeResume + 5);
 
     // Final tree decrypts all 5 files cleanly
     const finalTree = gh.getHeadTree("main");
@@ -563,5 +566,67 @@ describe("Direct GitHub serverless backend", () => {
     const unlocked = await unlockVault(settings.passphrase, format);
     const manifest = await decryptManifest(unlocked, finalTree.get("manifest.enc")!);
     expect(manifest.files.map((f) => f.path)).toEqual(["1.md", "2.md", "3.md", "4.md", "5.md"]);
+  });
+
+  it("reports GitHub API rate-limit quota and repository size from health checks and backups", async () => {
+    const gh = new MockGithubServer();
+    gh.repoSizeKiB = 14_500;
+    gh.responseHeaders = {
+      "x-ratelimit-limit": "5000",
+      "x-ratelimit-remaining": "4958",
+      "x-ratelimit-used": "42",
+      "x-ratelimit-reset": "1800000000"
+    };
+
+    const health = await fetchGithubHealth(baseSettings(), gh.requester);
+    expect(health.repoSizeKiB).toBe(14_500);
+    expect(health.rateLimit).toEqual({
+      limit: 5000,
+      used: 42,
+      remaining: 4958,
+      resetAt: 1_800_000_000_000
+    });
+
+    gh.responseHeaders = {
+      "x-ratelimit-limit": "5000",
+      "x-ratelimit-remaining": "4950",
+      "x-ratelimit-used": "50",
+      "x-ratelimit-reset": "1800000000"
+    };
+
+    const res = await executeGithubBackup({
+      settings: baseSettings(),
+      vaultName: "QuotaVault",
+      scanned: makeFiles({ "secret-diary.md": { content: "hi", mtime: 1000 } }),
+      cachedKeys: null,
+      onKeysResolved: () => {},
+      onFormatPinned: async () => {},
+      request: gh.requester,
+      writeDelayMs: 0,
+      sleepFn: async () => {}
+    });
+    expect(res.repoSizeKiB).toBe(14_500);
+    expect(res.rateLimit).toEqual({
+      limit: 5000,
+      used: 50,
+      remaining: 4950,
+      resetAt: 1_800_000_000_000
+    });
+
+    const headTree = gh.getHeadTree("main");
+    const readmeBytes = headTree.get("README.md");
+    expect(readmeBytes).toBeDefined();
+    const readme = decoder.decode(readmeBytes!);
+    expect(readme).toContain("<!-- oegb:managed-readme -->");
+    expect(readme).toContain("https://obsidian-backup.alexboden.ca");
+    expect(readme).toContain("https://github.com/alexboden/obsidian-encrypted-github-backup-cli");
+    expect(readme).toContain("https://community.obsidian.md/plugins/encrypted-github-backup");
+    expect(readme).toContain("alice/vault-backup");
+    expect(readme).toContain("14.2 MB");
+    expect(readme).toContain("50 / 5,000 used");
+    // Privacy invariant: never leak vault name, note filenames, or passphrase into plaintext README
+    expect(readme).not.toContain("QuotaVault");
+    expect(readme).not.toContain("secret-diary.md");
+    expect(readme).not.toContain("correct horse battery staple!");
   });
 });

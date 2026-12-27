@@ -6,6 +6,7 @@ import {
   fetchGithubHealth,
   type GithubBackupResult,
   type GithubHealthResult,
+  type GithubRateLimitInfo,
   type HttpRequester,
   type ScannedVaultFile
 } from "./github-backend.js";
@@ -13,6 +14,7 @@ import type { PluginSettings } from "./settings-model.js";
 
 export type ScannedFile = ScannedVaultFile;
 export type BackupResult = GithubBackupResult;
+export type RateLimitInfo = GithubRateLimitInfo;
 
 export interface HealthResponse extends GithubHealthResult {
   lastError?: string | null;

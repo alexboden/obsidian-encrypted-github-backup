@@ -1,6 +1,6 @@
 import { Notice, Plugin } from "obsidian";
 import { defaultIgnorePatterns, zeroizeKeys, type VaultKeys } from "@oegb/core";
-import { executeBackup, fetchHealth, type HealthResponse } from "./backup.js";
+import { executeBackup, fetchHealth, type HealthResponse, type RateLimitInfo } from "./backup.js";
 import { BackupSettingTab } from "./settings.js";
 import { DEFAULT_SETTINGS, type PluginSettings } from "./settings-model.js";
 
@@ -10,6 +10,9 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
   private backingUp = false;
   private lastScheduledAt = Date.now();
   private statusBarEl: HTMLElement | null = null;
+  lastRateLimit: RateLimitInfo | null = null;
+  lastRepoSizeKiB: number | null = null;
+  lastBlobCount: number | null = null;
 
   override async onload(): Promise<void> {
     await this.loadSettings();
@@ -78,7 +81,17 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
   }
 
   async checkServerHealth(): Promise<HealthResponse> {
-    return fetchHealth(this.backupSettings);
+    const health = await fetchHealth(this.backupSettings);
+    if (health.rateLimit) {
+      this.lastRateLimit = health.rateLimit;
+    }
+    if (health.repoSizeKiB !== undefined) {
+      this.lastRepoSizeKiB = health.repoSizeKiB;
+    }
+    if (health.blobCount !== undefined) {
+      this.lastBlobCount = health.blobCount;
+    }
+    return health;
   }
 
   async runBackup(interactive: boolean): Promise<void> {
@@ -130,15 +143,27 @@ export default class EncryptedGitHubBackupPlugin extends Plugin {
         onProgress: (msg) => this.setStatus(`Backup: ${msg}`)
       });
 
+      if (result.rateLimit) {
+        this.lastRateLimit = result.rateLimit;
+      }
+      if (result.repoSizeKiB !== undefined) {
+        this.lastRepoSizeKiB = result.repoSizeKiB;
+      }
+
       const now = new Date().toTimeString().slice(0, 5);
+      const quotaSuffix = result.rateLimit
+        ? ` API quota: ${result.rateLimit.used}/${result.rateLimit.limit} used.`
+        : "";
       if (result.status === "up_to_date") {
         this.setStatus(`Backup: up to date (${now})`);
-        if (interactive) new Notice(`Vault already up to date (${result.totalFiles} files).`);
+        if (interactive) {
+          new Notice(`Vault already up to date (${result.totalFiles} files).${quotaSuffix}`);
+        }
       } else {
         this.setStatus(`Backup: ok (${now})`);
         if (interactive) {
           new Notice(
-            `Vault backed up (+${result.addedBlobs ?? 0} / -${result.removedBlobs ?? 0} blobs, ${result.totalFiles} files).`
+            `Vault backed up (+${result.addedBlobs ?? 0} / -${result.removedBlobs ?? 0} blobs, ${result.totalFiles} files).${quotaSuffix}`
           );
         }
       }

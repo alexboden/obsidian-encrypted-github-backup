@@ -5,6 +5,7 @@ import {
   Setting,
   type SettingDefinitionItem
 } from "obsidian";
+import { formatRepoSizeKiB } from "./github-backend.js";
 import type EncryptedGitHubBackupPlugin from "./main.js";
 
 export class BackupSettingTab extends PluginSettingTab {
@@ -19,6 +20,31 @@ export class BackupSettingTab extends PluginSettingTab {
     const configDir = this.app.vault.configDir;
     const pinnedDesc = (): string =>
       `Pinned to ${this.plugin.backupSettings.pinnedFormatSha256.slice(0, 16)}… to protect against unexpected resets or format substitution. Reset only if you intentionally recreated or switched the backup repository.`;
+    const quotaDesc = (): string => {
+      const parts: string[] = [];
+      const rl = this.plugin.lastRateLimit;
+      if (rl) {
+        const pct = Math.min(100, Math.round((rl.used / rl.limit) * 100));
+        const resetPart =
+          rl.resetAt > 0
+            ? `, resets at ${new Date(rl.resetAt).toTimeString().slice(0, 5)}`
+            : "";
+        parts.push(
+          `API quota: ${rl.used.toLocaleString()} / ${rl.limit.toLocaleString()} used (${pct}%, ${rl.remaining.toLocaleString()} left${resetPart})`
+        );
+      }
+      if (this.plugin.lastRepoSizeKiB !== null) {
+        const blobPart =
+          this.plugin.lastBlobCount !== null ? `, ${this.plugin.lastBlobCount} blobs` : "";
+        parts.push(
+          `Repository size: ${formatRepoSizeKiB(this.plugin.lastRepoSizeKiB)}${blobPart} (GitHub recommends staying under 1 GB)`
+        );
+      }
+      if (parts.length === 0) {
+        return "Run Test connection or Back up now to view GitHub API quota usage and repository size.";
+      }
+      return `${parts.join(". ")}.`;
+    };
 
     return [
       {
@@ -156,6 +182,13 @@ export class BackupSettingTab extends PluginSettingTab {
         }
       },
       {
+        name: "GitHub quota and storage",
+        desc: quotaDesc(),
+        render: (setting: Setting) => {
+          setting.setDesc(quotaDesc());
+        }
+      },
+      {
         name: "Actions",
         desc: "Verify repository access or trigger an immediate encrypted backup.",
         render: (setting: Setting) => {
@@ -164,9 +197,22 @@ export class BackupSettingTab extends PluginSettingTab {
               btn.setButtonText("Test connection").onClick(async () => {
                 try {
                   const health = await this.plugin.checkServerHealth();
+                  this.update();
+                  const details: string[] = [];
+                  details.push(
+                    health.initialized ? `${health.blobCount ?? 0} blobs` : "not initialized yet"
+                  );
+                  if (health.repoSizeKiB !== undefined) {
+                    details.push(formatRepoSizeKiB(health.repoSizeKiB));
+                  }
+                  if (health.rateLimit) {
+                    details.push(
+                      `API quota ${health.rateLimit.used}/${health.rateLimit.limit}`
+                    );
+                  }
                   new Notice(
                     health.ok
-                      ? `GitHub repository reachable (${health.initialized ? `${health.blobCount ?? 0} blobs` : "not initialized yet"})`
+                      ? `GitHub repository reachable (${details.join(", ")})`
                       : `GitHub repository error: ${health.lastError ?? "unhealthy"}`
                   );
                 } catch (err) {
@@ -178,8 +224,9 @@ export class BackupSettingTab extends PluginSettingTab {
               btn
                 .setButtonText("Back up now")
                 .setCta()
-                .onClick(() => {
-                  void this.plugin.runBackup(true);
+                .onClick(async () => {
+                  await this.plugin.runBackup(true);
+                  this.update();
                 })
             );
         }
