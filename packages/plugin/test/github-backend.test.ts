@@ -44,6 +44,8 @@ class MockGithubServer {
   blobUploadCount = 0;
   commitCount = 0;
   forceRefConflictOnce = false;
+  onBlobPost?: (attemptIndex: number) => HttpResponse | null;
+  private blobPostCalls = 0;
 
   seedFile(branch: string, path: string, content: Uint8Array): void {
     const blobSha = this.putBlob(content);
@@ -165,6 +167,11 @@ class MockGithubServer {
     }
 
     if (params.method === "POST" && path === "/repos/alice/vault-backup/git/blobs") {
+      this.blobPostCalls += 1;
+      const intercept = this.onBlobPost?.(this.blobPostCalls);
+      if (intercept) {
+        return intercept;
+      }
       const bytes = base64ToBytes(bodyObj.content as string);
       const sha = this.putBlob(bytes);
       this.blobUploadCount += 1;
@@ -414,5 +421,147 @@ describe("Direct GitHub serverless backend", () => {
         request: gh.requester
       })
     ).rejects.toThrow(/updated by another backup/);
+  });
+
+  it("honors GitHub Retry-After and secondary rate-limit 403 responses with adaptive write pacing", async () => {
+    const gh = new MockGithubServer();
+    const sleeps: number[] = [];
+    const progress: string[] = [];
+
+    // Trigger Retry-After 45s on 2nd blob POST, and a secondary rate-limit 403 (no Retry-After) on 4th
+    gh.onBlobPost = (callNum) => {
+      if (callNum === 2) {
+        return {
+          status: 403,
+          headers: { "retry-after": "45" },
+          text: JSON.stringify({ message: "You have exceeded a secondary rate limit." }),
+          json: { message: "You have exceeded a secondary rate limit." }
+        };
+      }
+      if (callNum === 4) {
+        return {
+          status: 403,
+          headers: {},
+          text: JSON.stringify({ message: "You have exceeded a secondary rate limit." }),
+          json: { message: "You have exceeded a secondary rate limit." }
+        };
+      }
+      return null;
+    };
+
+    const files = makeFiles({
+      "a.md": { content: "alpha", mtime: 1000 },
+      "b.md": { content: "beta", mtime: 2000 },
+      "c.md": { content: "gamma", mtime: 3000 }
+    });
+
+    const res = await executeGithubBackup({
+      settings: baseSettings(),
+      vaultName: "RateLimitedVault",
+      scanned: files,
+      cachedKeys: null,
+      onKeysResolved: () => {},
+      onFormatPinned: async () => {},
+      onProgress: (m) => progress.push(m),
+      request: gh.requester,
+      writeDelayMs: 0,
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      }
+    });
+
+    expect(res.status).toBe("committed");
+    expect(res.addedBlobs).toBe(3);
+    expect(sleeps).toContain(45_000);
+    expect(sleeps).toContain(60_000);
+    // Adaptive pacing kicked in after rate limit (1200ms between subsequent blob uploads)
+    expect(sleeps).toContain(1_200);
+    expect(progress).toContain("Rate limited — waiting 45s…");
+    expect(progress).toContain("Rate limited — waiting 60s…");
+  });
+
+  it("checkpoints large uploads in batches and resumes from saved blobs after an interruption", async () => {
+    const gh = new MockGithubServer();
+    let pinned = "";
+    let cachedKeys: VaultKeys | null = null;
+    const settings = baseSettings();
+
+    const files = makeFiles({
+      "1.md": { content: "one", mtime: 1000 },
+      "2.md": { content: "two", mtime: 2000 },
+      "3.md": { content: "three", mtime: 3000 },
+      "4.md": { content: "four", mtime: 4000 },
+      "5.md": { content: "five", mtime: 5000 }
+    });
+
+    // Fail permanently on the 4th blob upload (after checkpoint batch of 2 has already committed blobs 1 & 2)
+    gh.onBlobPost = (callNum) => {
+      if (callNum === 4) {
+        return {
+          status: 500,
+          headers: {},
+          text: JSON.stringify({ message: "Simulated outage" }),
+          json: { message: "Simulated outage" }
+        };
+      }
+      return null;
+    };
+
+    await expect(
+      executeGithubBackup({
+        settings,
+        vaultName: "ResumableVault",
+        scanned: files,
+        cachedKeys,
+        onKeysResolved: (k) => {
+          cachedKeys = k;
+        },
+        onFormatPinned: async (fp) => {
+          pinned = fp;
+        },
+        request: gh.requester,
+        checkpointBatchSize: 2,
+        writeDelayMs: 0,
+        sleepFn: async () => {}
+      })
+    ).rejects.toThrow(/Simulated outage/);
+
+    // Checkpoint saved blobs 1 & 2 to the branch tree, and manifest.enc is not written yet
+    const midTree = gh.getHeadTree("main");
+    const checkpointBlobs = [...midTree.keys()].filter((p) => p.startsWith("blobs/"));
+    expect(checkpointBlobs.length).toBe(2);
+    expect(midTree.has("format.json")).toBe(true);
+    expect(midTree.has("manifest.enc")).toBe(false);
+    expect(pinned).toMatch(/^[0-9a-f]{64}$/);
+
+    // Resume backup: only the 3 remaining blobs should be uploaded (not all 5)
+    gh.onBlobPost = undefined;
+    const uploadsBeforeResume = gh.blobUploadCount;
+    const resumed = await executeGithubBackup({
+      settings: baseSettings({ pinnedFormatSha256: pinned }),
+      vaultName: "ResumableVault",
+      scanned: files,
+      cachedKeys,
+      onKeysResolved: (k) => {
+        cachedKeys = k;
+      },
+      onFormatPinned: async () => {},
+      request: gh.requester,
+      checkpointBatchSize: 2,
+      writeDelayMs: 0,
+      sleepFn: async () => {}
+    });
+
+    expect(resumed.status).toBe("committed");
+    expect(resumed.addedBlobs).toBe(3);
+    // 3 missing blobs + 1 manifest.enc
+    expect(gh.blobUploadCount).toBe(uploadsBeforeResume + 4);
+
+    // Final tree decrypts all 5 files cleanly
+    const finalTree = gh.getHeadTree("main");
+    const format = parseVaultFormat(JSON.parse(decoder.decode(finalTree.get("format.json")!)));
+    const unlocked = await unlockVault(settings.passphrase, format);
+    const manifest = await decryptManifest(unlocked, finalTree.get("manifest.enc")!);
+    expect(manifest.files.map((f) => f.path)).toEqual(["1.md", "2.md", "3.md", "4.md", "5.md"]);
   });
 });

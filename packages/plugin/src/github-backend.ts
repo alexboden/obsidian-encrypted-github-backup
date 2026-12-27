@@ -77,6 +77,18 @@ interface RemoteRepoState {
 
 const OWNER_REPO_SEG_RE = /^[A-Za-z0-9_.-]{1,100}$/;
 const BLOB_PATH_RE = /^blobs\/([0-9a-f]{2})\/([0-9a-f]{64}(?:\.p[0-9]{1,6})?)\.enc$/;
+const DEFAULT_CHECKPOINT_BATCH_SIZE = 75;
+const DEFAULT_WRITE_PACING_THRESHOLD = 20;
+const DEFAULT_WRITE_DELAY_MS = 800;
+const MAX_WRITE_DELAY_MS = 3_000;
+const MAX_RETRY_WAIT_MS = 120_000;
+const MAX_REQUEST_ATTEMPTS = 6;
+
+interface GithubRequestOptions {
+  onProgress?: (message: string) => void;
+  onRateLimited?: () => void;
+  sleepFn?: (ms: number) => Promise<void>;
+}
 
 export function parseGithubRepo(raw: string): { owner: string; repo: string } {
   const trimmed = raw.trim().replace(/\/+$/, "");
@@ -197,12 +209,57 @@ function extractApiMessage(res: HttpResponse): string {
   return (res.text ?? "").trim().slice(0, 200);
 }
 
+function computeRateLimitDelay(
+  res: HttpResponse,
+  attempt: number
+): { isRateLimited: boolean; delayMs: number; resetHint?: string } {
+  const retryAfterRaw = headerValue(res.headers, "retry-after");
+  const remainingRaw = headerValue(res.headers, "x-ratelimit-remaining");
+  const resetRaw = headerValue(res.headers, "x-ratelimit-reset");
+  const apiMessage = extractApiMessage(res);
+
+  const hasRetryAfter = retryAfterRaw !== undefined && retryAfterRaw.trim().length > 0;
+  const isPrimaryExhausted = res.status === 403 && remainingRaw === "0";
+  const isSecondaryMessage =
+    (res.status === 403 || res.status === 429) && /rate\s*limit/i.test(apiMessage);
+  const isRateLimited =
+    res.status === 429 ||
+    (res.status === 403 && hasRetryAfter) ||
+    isPrimaryExhausted ||
+    isSecondaryMessage;
+
+  if (!isRateLimited) {
+    return { isRateLimited: false, delayMs: 0 };
+  }
+
+  if (hasRetryAfter) {
+    const retrySec = Number.parseInt(retryAfterRaw!, 10);
+    if (Number.isFinite(retrySec) && retrySec > 0) {
+      return { isRateLimited: true, delayMs: retrySec * 1000 };
+    }
+  }
+
+  if (isPrimaryExhausted && resetRaw) {
+    const resetSec = Number.parseInt(resetRaw, 10);
+    if (Number.isFinite(resetSec) && resetSec > 0) {
+      const waitMs = Math.max(1_000, resetSec * 1000 - Date.now() + 1_000);
+      const resetTime = new Date(resetSec * 1000).toTimeString().slice(0, 5);
+      return { isRateLimited: true, delayMs: waitMs, resetHint: `resets around ${resetTime}` };
+    }
+  }
+
+  // GitHub secondary rate-limit guidance: wait at least 60s before retrying, backing off on repeats.
+  const fallbackMs = Math.min(60_000 * (attempt + 1), MAX_RETRY_WAIT_MS);
+  return { isRateLimited: true, delayMs: fallbackMs };
+}
+
 async function githubRequest(
   request: HttpRequester,
   token: string,
   method: HttpRequestParams["method"],
   apiPath: string,
-  body?: unknown
+  body?: unknown,
+  options?: GithubRequestOptions
 ): Promise<HttpResponse> {
   const url = `https://api.github.com${apiPath}`;
   const headers: Record<string, string> = {
@@ -215,8 +272,9 @@ async function githubRequest(
     headers["Content-Type"] = "application/json";
     serializedBody = JSON.stringify(body);
   }
+  const doSleep = options?.sleepFn ?? sleep;
 
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < MAX_REQUEST_ATTEMPTS; attempt++) {
     const res = await request({
       url,
       method,
@@ -224,17 +282,27 @@ async function githubRequest(
       ...(serializedBody !== undefined ? { body: serializedBody } : {})
     });
 
-    const retryAfterRaw = headerValue(res.headers, "retry-after");
-    const isRateLimited =
-      res.status === 429 || (res.status === 403 && retryAfterRaw !== undefined);
+    const rateInfo = computeRateLimitDelay(res, attempt);
     const isTransient = res.status === 502 || res.status === 503 || res.status === 504;
 
-    if ((isRateLimited || isTransient) && attempt < 2) {
-      const retrySec = retryAfterRaw ? Number.parseInt(retryAfterRaw, 10) : Number.NaN;
-      const delayMs = Number.isFinite(retrySec) && retrySec > 0
-        ? Math.min(retrySec * 1000, 10_000)
-        : 1000 * (attempt + 1);
-      await sleep(delayMs);
+    if (rateInfo.isRateLimited) {
+      options?.onRateLimited?.();
+      if (rateInfo.delayMs > MAX_RETRY_WAIT_MS) {
+        const hint = rateInfo.resetHint ?? `retry after ${Math.ceil(rateInfo.delayMs / 1000)}s`;
+        throw new Error(
+          `GitHub rate limit exceeded (${hint}). Any checkpointed blobs are saved; retry later to resume.`
+        );
+      }
+      if (attempt < MAX_REQUEST_ATTEMPTS - 1) {
+        const waitSec = Math.ceil(rateInfo.delayMs / 1000);
+        options?.onProgress?.(`Rate limited — waiting ${waitSec}s…`);
+        await doSleep(rateInfo.delayMs);
+        continue;
+      }
+    }
+
+    if (isTransient && attempt < MAX_REQUEST_ATTEMPTS - 1) {
+      await doSleep(1_000 * (attempt + 1));
       continue;
     }
 
@@ -249,13 +317,16 @@ async function fetchGitBlobBytes(
   token: string,
   owner: string,
   repo: string,
-  blobSha: string
+  blobSha: string,
+  options?: GithubRequestOptions
 ): Promise<Uint8Array> {
   const res = await githubRequest(
     request,
     token,
     "GET",
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/blobs/${encodeURIComponent(blobSha)}`
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/blobs/${encodeURIComponent(blobSha)}`,
+    undefined,
+    options
   );
   if (res.status !== 200) {
     throw new Error(`Failed to fetch GitHub blob (HTTP ${res.status}): ${extractApiMessage(res)}`);
@@ -278,7 +349,8 @@ async function createGitBlob(
   token: string,
   owner: string,
   repo: string,
-  bytes: Uint8Array
+  bytes: Uint8Array,
+  options?: GithubRequestOptions
 ): Promise<string> {
   const res = await githubRequest(
     request,
@@ -288,7 +360,8 @@ async function createGitBlob(
     {
       content: bytesToBase64(bytes),
       encoding: "base64"
-    }
+    },
+    options
   );
   if (res.status !== 201) {
     throw new Error(`Failed to upload GitHub blob (HTTP ${res.status}): ${extractApiMessage(res)}`);
@@ -566,6 +639,9 @@ export async function executeGithubBackup(params: {
   onFormatPinned: (sha256: string) => Promise<void>;
   onProgress?: (message: string) => void;
   request: HttpRequester;
+  checkpointBatchSize?: number;
+  writeDelayMs?: number;
+  sleepFn?: (ms: number) => Promise<void>;
 }): Promise<GithubBackupResult> {
   const {
     settings,
@@ -577,6 +653,11 @@ export async function executeGithubBackup(params: {
     onProgress,
     request
   } = params;
+  const doSleep = params.sleepFn ?? sleep;
+  const checkpointBatchSize = Math.max(
+    1,
+    Math.floor(params.checkpointBatchSize ?? DEFAULT_CHECKPOINT_BATCH_SIZE)
+  );
 
   if (!settings.githubToken) throw new Error("GitHub token is not configured");
   if (!settings.passphrase) throw new Error("Vault passphrase is not configured");
@@ -762,68 +843,206 @@ export async function executeGithubBackup(params: {
   const uploadedBlobShas = new Map<string, string>();
   const totalMissing = missingSet.size;
   let uploadedCount = 0;
-  let cancelled = false;
+  let blobsSinceCheckpoint = 0;
+  let currentWriteDelayMs =
+    params.writeDelayMs !== undefined
+      ? Math.max(0, params.writeDelayMs)
+      : totalMissing > DEFAULT_WRITE_PACING_THRESHOLD
+        ? DEFAULT_WRITE_DELAY_MS
+        : 0;
 
-  const concurrency = 3;
-  const queue = [...entriesNeedingUpload];
-  const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
-    while (!cancelled && queue.length > 0) {
-      const entry = queue.shift()!;
-      let plain: Uint8Array | null = null;
-      try {
-        const sourceFile = fileByPath.get(entry.path)!;
-        plain = await sourceFile.readBytes();
-        if (plain.byteLength !== entry.size || (await sha256Hex(plain)) !== entry.sha256) {
-          throw new Error(
-            `File "${entry.path}" changed while backup was running. Please retry the backup.`
-          );
-        }
-
-        const encryptedBlobs = await encryptFileBlobs(keys, entry, plain, missingSet);
-        plain.fill(0);
-        plain = null;
-
-        for (const blob of encryptedBlobs) {
-          if (cancelled) return;
-          const gitSha = await createGitBlob(request, token, owner, repo, blob.bytes);
-          uploadedBlobShas.set(blob.blobId, gitSha);
-          uploadedCount += 1;
-          if (!cancelled) {
-            onProgress?.(`Uploading ${uploadedCount}/${totalMissing}…`);
-          }
-        }
-      } catch (err) {
-        cancelled = true;
-        throw err;
-      } finally {
-        if (plain) plain.fill(0);
-      }
+  const requestOpts: GithubRequestOptions = {
+    onProgress,
+    sleepFn: doSleep,
+    onRateLimited: () => {
+      currentWriteDelayMs = Math.min(
+        Math.max(Math.round(currentWriteDelayMs * 1.5), 1_200),
+        MAX_WRITE_DELAY_MS
+      );
     }
-  });
+  };
 
-  const settled = await Promise.allSettled(workers);
-  const firstFailure = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
-  if (firstFailure) {
-    throw firstFailure.reason;
+  const commitTreeAndFastForward = async (
+    treeEntries: TreeEntry[],
+    message: string
+  ): Promise<string> => {
+    const createTreeRes = await githubRequest(
+      request,
+      token,
+      "POST",
+      `${repoPath}/git/trees`,
+      { tree: treeEntries },
+      requestOpts
+    );
+    if (createTreeRes.status !== 201) {
+      throw new Error(
+        `Failed to create GitHub tree (HTTP ${createTreeRes.status}): ${extractApiMessage(createTreeRes)}`
+      );
+    }
+    const newTreeSha = (createTreeRes.json as { sha?: unknown })?.sha;
+    if (typeof newTreeSha !== "string") {
+      throw new Error("GitHub tree creation returned invalid SHA");
+    }
+
+    const createCommitRes = await githubRequest(
+      request,
+      token,
+      "POST",
+      `${repoPath}/git/commits`,
+      {
+        message,
+        tree: newTreeSha,
+        parents: [parentCommitSha!]
+      },
+      requestOpts
+    );
+    if (createCommitRes.status !== 201) {
+      throw new Error(
+        `Failed to create GitHub commit (HTTP ${createCommitRes.status}): ${extractApiMessage(createCommitRes)}`
+      );
+    }
+    const newCommitSha = (createCommitRes.json as { sha?: unknown })?.sha;
+    if (typeof newCommitSha !== "string") {
+      throw new Error("GitHub commit creation returned invalid SHA");
+    }
+
+    const updateRefRes = await githubRequest(
+      request,
+      token,
+      "PATCH",
+      `${repoPath}/git/refs/heads/${encodeBranchRef(branch)}`,
+      {
+        sha: newCommitSha,
+        force: false
+      },
+      requestOpts
+    );
+    if (updateRefRes.status === 422) {
+      throw new Error(
+        "Remote branch was updated by another backup while this backup was running. Please retry."
+      );
+    }
+    if (updateRefRes.status !== 200) {
+      throw new Error(
+        `Failed to update branch "${branch}" (HTTP ${updateRefRes.status}): ${extractApiMessage(updateRefRes)}`
+      );
+    }
+
+    return newCommitSha;
+  };
+
+  const ensureFormatBlobUploaded = async (): Promise<string> => {
+    if (newFormatToPublish && !formatBlobSha) {
+      const formatJsonBytes = encoder.encode(`${JSON.stringify(newFormatToPublish, null, 2)}\n`);
+      formatBlobSha = await createGitBlob(
+        request,
+        token,
+        owner,
+        repo,
+        formatJsonBytes,
+        requestOpts
+      );
+    }
+    if (!formatBlobSha) {
+      throw new Error("Missing format.json blob SHA");
+    }
+    return formatBlobSha;
+  };
+
+  const commitCheckpoint = async (): Promise<void> => {
+    onProgress?.(`Saving checkpoint (${uploadedCount}/${totalMissing})…`);
+    const activeFormatSha = await ensureFormatBlobUploaded();
+    const mergedBlobs = new Map<string, string>(state.existingBlobs);
+    for (const [id, sha] of uploadedBlobShas) {
+      mergedBlobs.set(id, sha);
+    }
+
+    const checkpointTree: TreeEntry[] = [
+      ...state.otherEntries,
+      { path: "format.json", mode: "100644", type: "blob", sha: activeFormatSha }
+    ];
+    if (state.manifestBlobSha) {
+      checkpointTree.push({
+        path: "manifest.enc",
+        mode: "100644",
+        type: "blob",
+        sha: state.manifestBlobSha
+      });
+    }
+    for (const blobId of [...mergedBlobs.keys()].sort()) {
+      checkpointTree.push({
+        path: blobRepoPath(blobId),
+        mode: "100644",
+        type: "blob",
+        sha: mergedBlobs.get(blobId)!
+      });
+    }
+
+    parentCommitSha = await commitTreeAndFastForward(
+      checkpointTree,
+      `Backup checkpoint (${uploadedCount}/${totalMissing} blobs)`
+    );
+    blobsSinceCheckpoint = 0;
+
+    if (newFormatToPublish && !formatPinnedThisRun) {
+      await onFormatPinned(await computeFormatFingerprint(newFormatToPublish));
+      formatPinnedThisRun = true;
+    }
+  };
+
+  // Upload missing blobs serially with adaptive pacing to respect GitHub secondary rate limits.
+  for (const entry of entriesNeedingUpload) {
+    let plain: Uint8Array | null = null;
+    try {
+      const sourceFile = fileByPath.get(entry.path)!;
+      plain = await sourceFile.readBytes();
+      if (plain.byteLength !== entry.size || (await sha256Hex(plain)) !== entry.sha256) {
+        throw new Error(
+          `File "${entry.path}" changed while backup was running. Please retry the backup.`
+        );
+      }
+
+      const encryptedBlobs = await encryptFileBlobs(keys, entry, plain, missingSet);
+      plain.fill(0);
+      plain = null;
+
+      for (const blob of encryptedBlobs) {
+        if (uploadedCount > 0 && currentWriteDelayMs > 0) {
+          await doSleep(currentWriteDelayMs);
+        }
+        const gitSha = await createGitBlob(request, token, owner, repo, blob.bytes, requestOpts);
+        uploadedBlobShas.set(blob.blobId, gitSha);
+        uploadedCount += 1;
+        blobsSinceCheckpoint += 1;
+        onProgress?.(`Uploading ${uploadedCount}/${totalMissing}…`);
+
+        if (blobsSinceCheckpoint >= checkpointBatchSize && uploadedCount < totalMissing) {
+          await commitCheckpoint();
+        }
+      }
+    } finally {
+      if (plain) plain.fill(0);
+    }
   }
 
   // 6. Upload format.json (if non-empty repo without format.json yet) & manifest.enc
   onProgress?.("Committing to GitHub…");
-  if (newFormatToPublish && !formatBlobSha) {
-    const formatJsonBytes = encoder.encode(`${JSON.stringify(newFormatToPublish, null, 2)}\n`);
-    formatBlobSha = await createGitBlob(request, token, owner, repo, formatJsonBytes);
-  }
-  if (!formatBlobSha) {
-    throw new Error("Missing format.json blob SHA");
-  }
+  const finalFormatBlobSha = await ensureFormatBlobUploaded();
 
   const manifestEnc = await encryptManifest(keys, manifest);
-  const manifestBlobSha = await createGitBlob(request, token, owner, repo, manifestEnc);
+  const manifestBlobSha = await createGitBlob(
+    request,
+    token,
+    owner,
+    repo,
+    manifestEnc,
+    requestOpts
+  );
 
   // 7. Create fresh tree (omitting base_tree atomically prunes deleted blobs while keeping non-backup files)
   const treeEntries: TreeEntry[] = [
     ...state.otherEntries,
-    { path: "format.json", mode: "100644", type: "blob", sha: formatBlobSha },
+    { path: "format.json", mode: "100644", type: "blob", sha: finalFormatBlobSha },
     { path: "manifest.enc", mode: "100644", type: "blob", sha: manifestBlobSha }
   ];
 
@@ -841,55 +1060,11 @@ export async function executeGithubBackup(params: {
     });
   }
 
-  const createTreeRes = await githubRequest(request, token, "POST", `${repoPath}/git/trees`, {
-    tree: treeEntries
-  });
-  if (createTreeRes.status !== 201) {
-    throw new Error(
-      `Failed to create GitHub tree (HTTP ${createTreeRes.status}): ${extractApiMessage(createTreeRes)}`
-    );
-  }
-  const newTreeSha = (createTreeRes.json as { sha?: unknown })?.sha;
-  if (typeof newTreeSha !== "string") {
-    throw new Error("GitHub tree creation returned invalid SHA");
-  }
-
   // 8. Create commit & fast-forward branch ref (never force-push)
-  const createCommitRes = await githubRequest(request, token, "POST", `${repoPath}/git/commits`, {
-    message: `Backup snapshot ${new Date().toISOString()}`,
-    tree: newTreeSha,
-    parents: [parentCommitSha]
-  });
-  if (createCommitRes.status !== 201) {
-    throw new Error(
-      `Failed to create GitHub commit (HTTP ${createCommitRes.status}): ${extractApiMessage(createCommitRes)}`
-    );
-  }
-  const newCommitSha = (createCommitRes.json as { sha?: unknown })?.sha;
-  if (typeof newCommitSha !== "string") {
-    throw new Error("GitHub commit creation returned invalid SHA");
-  }
-
-  const updateRefRes = await githubRequest(
-    request,
-    token,
-    "PATCH",
-    `${repoPath}/git/refs/heads/${encodeBranchRef(branch)}`,
-    {
-      sha: newCommitSha,
-      force: false
-    }
+  const newCommitSha = await commitTreeAndFastForward(
+    treeEntries,
+    `Backup snapshot ${new Date().toISOString()}`
   );
-  if (updateRefRes.status === 422) {
-    throw new Error(
-      "Remote branch was updated by another backup while this backup was running. Please retry."
-    );
-  }
-  if (updateRefRes.status !== 200) {
-    throw new Error(
-      `Failed to update branch "${branch}" (HTTP ${updateRefRes.status}): ${extractApiMessage(updateRefRes)}`
-    );
-  }
 
   if (newFormatToPublish && !formatPinnedThisRun) {
     await onFormatPinned(await computeFormatFingerprint(newFormatToPublish));
